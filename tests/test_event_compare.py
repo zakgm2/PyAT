@@ -12,8 +12,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 import pandas as pd
 from numpy.testing import assert_allclose
-from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QDialog, QPushButton
+from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QDialog, QMenu, QPushButton
 
 import PyATCLI as pl
 from PyATCLI import provenance as pv
@@ -21,6 +22,7 @@ from PyATCLI import reproduce as R
 
 from physicsanalysis_qt import figures
 from physicsanalysis_qt.analysis import custom_statistics, event_compare, event_peth
+from physicsanalysis_qt.backend import api
 
 from tests.test_draw_exported_csv import ExportingCase, QUIET_TOAST, draw_csv
 from tests.test_gui_reproduces import GuiCase, TOL
@@ -57,8 +59,9 @@ class OpenCompare:
             item.setCheckState(Qt.CheckState.Checked if item.data(Qt.ItemDataRole.UserRole) in names else Qt.CheckState.Unchecked)
 
     def compare(self, dlg):
+        """What the window does by itself a moment after a change, now."""
         with mock.patch("physicsanalysis_qt.app.background._new_toast", return_value=QUIET_TOAST):
-            dlg.btn_compare.click()
+            dlg.auto.flush()
 
     def drawn_lines(self, dlg):
         """(label, x, y) of each event's line: not the reference lines at 0."""
@@ -118,20 +121,24 @@ class TestTheWindow(OpenCompare, GuiCase):
         row = dlg.tables["summary"].set_index("Event").loc["L1P¹"]
         self.assertIn(f"{row['Peak Amplitude']:.2f}", text[1])
 
+    def empty_words(self, dlg):
+        return [t.get_text() for t in dlg.fig.axes[0].texts]
+
     def test_nothing_is_run_until_events_are_ticked_and_the_figure_says_so(self):
         dlg = self.open(events=[])
         self.assertEqual(dlg.tables, {})
         self.assertIsNone(dlg._provenance())
-        self.assertEqual([t.get_text() for t in dlg.fig.axes[0].texts], ["Tick the events to compare,\nthen press Compare"])
+        self.assertEqual(self.empty_words(dlg), ["Tick the events to compare"])
         self.assertEqual(dlg.fig._suptitle.get_text(), "Compare Events")
-        self.compare(dlg)
-        self.assertEqual(self.errors, ["Tick at least one event to compare."])
+        self.assertFalse(dlg.auto.pending())
         self.assertEqual(dlg._csv_rows(), [])
+        self.assertEqual(self.errors, [])
 
-    def test_changing_the_ticks_and_pressing_compare_runs_it_again_in_place(self):
+    def test_ticking_runs_it_again_by_itself_and_unticking_all_clears_it(self):
         dlg = self.open()
         self.tick(dlg, "L1P¹")
-        self.assertEqual(len(self.drawn_lines(dlg)), 2)                                  # not until Compare is pressed
+        self.assertTrue(dlg.auto.pending())
+        self.assertEqual(len(self.drawn_lines(dlg)), 2)                                  # (a moment after the last change, not at each one)
         self.compare(dlg)
         self.assertEqual([label for label, _, _ in self.drawn_lines(dlg)], ["L1P¹ (n=7)"])
         self.assertEqual(dlg._provenance()["parameters"]["events"], ["L1P¹"])
@@ -140,13 +147,45 @@ class TestTheWindow(OpenCompare, GuiCase):
         self.compare(dlg)
         self.assertEqual(len(self.drawn_lines(dlg)), 2)
         dlg._set_all_ticked(False)
-        self.assertEqual(dlg._ticked(), [])
+        self.compare(dlg)
+        self.assertEqual((dlg.tables, dlg._provenance(), dlg.lbl_summary.text()), ({}, None, ""))
+        self.assertEqual(self.empty_words(dlg), ["Tick the events to compare"])
+        self.assertEqual(self.errors, [])
+
+    def test_it_runs_on_its_own_with_no_button(self):
+        dlg = self.open()
+        self.assertEqual([b.text() for b in dlg.findChildren(QPushButton) if b.text() == "Compare"], [])
+        with mock.patch("physicsanalysis_qt.app.background._new_toast", return_value=QUIET_TOAST):
+            self.tick(dlg, "L1P⁰")
+            QTest.qWait(900)
+        self.assertEqual([label for label, _, _ in self.drawn_lines(dlg)], ["L1P⁰ (n=7)"])
+
+    def test_a_change_while_the_engine_is_busy_waits_for_it(self):
+        dlg = self.open()
+        self.ctx._bg_request = types.SimpleNamespace(done=lambda: False)
+        self.tick(dlg, "L1P¹")
+        self.compare(dlg)
+        self.assertEqual(len(self.drawn_lines(dlg)), 2)
+        self.assertTrue(dlg.auto.pending())                                              # it is still to be run
+        self.ctx._bg_request = None
+        self.compare(dlg)
+        self.assertEqual(len(self.drawn_lines(dlg)), 1)
+
+    def test_what_is_on_screen_is_not_computed_again(self):
+        dlg = self.open()
+        with mock.patch.object(event_compare, "request_analysis") as asked:
+            self.tick(dlg, "L1P¹")
+            self.tick(dlg, *BOTH)
+            dlg.e_pre.editingFinished.emit()
+            self.compare(dlg)
+        asked.assert_not_called()
 
     def test_changing_the_window_changes_what_is_compared(self):
         dlg = self.open()
         dlg.e_pre.setText("2")
         dlg.e_post.setText("4")
         dlg.e_bin.setText("1")
+        dlg.e_bin.editingFinished.emit()                                                 # Enter, or leaving the field
         self.compare(dlg)
         self.assertEqual(tuple(dlg.fig.axes[0].get_xlim()), (-2.0, 4.0))
         params = dlg._provenance()["parameters"]
@@ -168,23 +207,17 @@ class TestTheWindow(OpenCompare, GuiCase):
             on_error("Unknown analysis 'event_compare'; expected one of zscore_window, event_peth")
 
         with mock.patch.object(event_compare, "request_analysis", refuse):
-            dlg.btn_compare.click()
+            self.tick(dlg, "L1P¹")
+            self.compare(dlg)
         self.assertEqual(self.errors, [event_compare.NEEDS_NEWER_LIBRARY])
-        self.assertTrue(dlg.btn_compare.isEnabled())
 
-    def test_another_failure_is_reported_with_its_message_and_the_button_is_free_again(self):
+    def test_another_failure_is_reported_with_its_message(self):
         dlg = self.open()
         self.errors.clear()
         with mock.patch.object(event_compare, "request_analysis", lambda ctx, kind, params, on_result, label=None, on_error=None: on_error("boom")):
-            dlg.btn_compare.click()
+            self.tick(dlg, "L1P¹")
+            self.compare(dlg)
         self.assertEqual(self.errors, ["Compare Events failed: boom"])
-        self.assertTrue(dlg.btn_compare.isEnabled())
-
-    def test_a_request_that_could_not_start_frees_the_button(self):
-        dlg = self.open()
-        with mock.patch.object(event_compare, "request_analysis", lambda *a, **k: None):
-            dlg.btn_compare.click()
-        self.assertTrue(dlg.btn_compare.isEnabled())
 
     def test_it_needs_a_tdt_recording_with_events(self):
         self.modules(event_compare)
@@ -195,6 +228,55 @@ class TestTheWindow(OpenCompare, GuiCase):
             self.ctx.cache = {**self.ctx.cache, "source": "TDT", "markers": [], "detected_markers": []}
             event_compare.launch_event_compare(self.ctx)
         self.assertEqual(errors, ["Compare Events is only available for TDT data.", "No events found in this recording."])
+
+
+class TestPlacingMarkers(OpenCompare, GuiCase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch("physicsanalysis_qt.plot.plotting.simple_plot")                # (these contexts have no main plot)
+        self.redrawn = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def on_plot(self, name):
+        return sorted(float(m["time"]) for m in self.ctx.cache["markers"] if api.markers.marker_display_label(m, self.ctx.store_labels) == name)
+
+    def menu_action(self, dlg, method, widget, item):
+        """The text of the one action a right-click on `item` offers, after choosing it."""
+        offered = []
+
+        def choose(menu, *_):
+            offered.extend(a.text() for a in menu.actions())
+            menu.actions()[0].trigger()
+
+        with mock.patch.object(QMenu, "exec", new=choose), mock.patch.object(widget, "itemAt", return_value=item):
+            method(QPoint(1, 1))
+        (text,) = offered
+        return text
+
+    def test_one_occurrence_goes_on_the_plot_and_is_not_counted_twice(self):
+        dlg = self.open(patch_exports=False)
+        name = sorted(BOTH)[0]
+        before = {n: len(t) for n, t in api.markers.group_by_name(self.ctx.cache, self.ctx.store_labels).items()}
+        top = next(t for t in dlg._tops() if t.data(0, event_compare.EVENT_NAME) == name)
+        t = dlg.groups[name][2]
+        text = self.menu_action(dlg, dlg._occurrence_menu, dlg.occurrence_tree, top.child(2))
+        self.assertEqual(text, f"Place as marker on the plot ({t:.2f} s)")
+        self.assertEqual(self.on_plot(name), [float(t)])
+        self.assertEqual({n: len(v) for n, v in api.markers.group_by_name(self.ctx.cache, self.ctx.store_labels).items()}, before)
+        self.menu_action(dlg, dlg._occurrence_menu, dlg.occurrence_tree, top.child(2))        # again: nothing is added
+        self.assertEqual(self.on_plot(name), [float(t)])
+        self.assertEqual(self.toasts[-1], f"{name} is on the recording plot already")
+        self.assertEqual(self.ctx._undo_stack[-1]["label"], "added 1 marker(s)")              # (so Ctrl+Z takes it off)
+        self.assertEqual(self.redrawn.call_count, 1)                                            # the plot is drawn again once, for the one added
+
+    def test_an_events_name_puts_all_its_occurrences_on_the_plot(self):
+        dlg = self.open(patch_exports=False)
+        name = sorted(BOTH)[1]
+        item = next(dlg.event_list.item(i) for i in range(dlg.event_list.count()) if dlg.event_list.item(i).data(Qt.ItemDataRole.UserRole) == name)
+        text = self.menu_action(dlg, dlg._event_menu, dlg.event_list, item)
+        self.assertEqual(text, "Place all 7 as markers on the plot")
+        self.assertEqual(self.on_plot(name), [float(t) for t in dlg.groups[name]])
+        self.assertEqual(self.errors, [])
 
 
 class TestWhatIsExported(OpenCompare, GuiCase):

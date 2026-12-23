@@ -34,11 +34,12 @@ UNKNOWN_COLOR = "#555555"
 @dataclass
 class WindowResult:
     """What the engine answered for one analysis: its tables (DataFrames, by name), summary and notes — or, asked with tables="files", the
-    path of each table's CSV in `files` (and no tables)."""
+    path of each table's CSV in `files` (and no tables). `parameters` are the ones the analysis used, what it settled itself included."""
     tables: dict = field(default_factory=dict)
     summary: dict = field(default_factory=dict)
     notes: list = field(default_factory=list)
     files: dict = field(default_factory=dict)
+    parameters: dict = field(default_factory=dict)
 
 
 def tables_from_answer(answer):
@@ -73,11 +74,12 @@ def channel_colors(ctx):
     return {"Signal": GENERIC_COLOR}
 
 
-def request_analysis(ctx, kind, parameters, on_result, label=None, on_error=None, tables="inline"):
+def request_analysis(ctx, kind, parameters, on_result, label=None, on_error=None, tables="inline", only=None, on_cancel=None):
     """Asks the engine to run the analysis `kind` on the loaded recording as it is now (its splices, the window's markers and signal names) and
     calls on_result(WindowResult) when it has. A failure goes to on_error(message) — the error box by default. Returns the engine request, or
     None if nothing was started (the engine was busy, or this recording is not one the engine holds). `tables` is "inline" (the answer carries
-    them) or "files" (each is written as a CSV and its path comes back, for one too big for a message)."""
+    them) or "files" (each is written as a CSV and its path comes back, for one too big for a message). `only` names the tables wanted, for a window that
+    needs a few of them. on_cancel() is called if the person stops the request, for a window that is waiting to be told."""
     try:
         ref = recording_ref(ctx)
     except BackendError as e:
@@ -89,10 +91,18 @@ def request_analysis(ctx, kind, parameters, on_result, label=None, on_error=None
         if (ctx._data_generation, ctx.recording_id) != token:
             show_window_toast(ctx, "The recording changed while the analysis ran — run it again.")
             return
-        on_result(WindowResult(tables_from_answer(answer), answer.get("summary") or {}, answer.get("notes") or [], files_from_answer(answer)))
+        on_result(WindowResult(tables_from_answer(answer), answer.get("summary") or {}, answer.get("notes") or [], files_from_answer(answer),
+                               answer.get("parameters") or {}))
 
     def _on_error(message):
         (on_error or (lambda m: show_error(ctx, m)))(message)
 
+    def _on_failure(error):
+        if error.cancelled:
+            on_cancel()
+        else:
+            _on_error(str(error))
+
     return run_engine(ctx, "run", {"kind": kind, "recording": ref, "parameters": parameters, "store_labels": dict(ctx.store_labels),
-                                   "tables": tables}, _on_success, _on_error, label=label)
+                                   "tables": tables, **({"only": list(only)} if only else {})}, _on_success, _on_error, label=label,
+                      on_failure=_on_failure if on_cancel else None)

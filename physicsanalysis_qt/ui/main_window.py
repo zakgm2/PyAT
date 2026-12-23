@@ -21,8 +21,10 @@ from ..plot import interaction
 from ..plot.canvas import PictureCanvas
 from ..edit import undo
 from ..app.background import cancel_running
+from ..analysis.baseline import build_baseline_button, build_region_button
 from ..loading.drop import install_drop
 from ..plot.pg_engine import build_pg_widget, sync_pg_margins
+from ..plot.section_pick import cancel_pick
 from ..app.toasts import show_error, show_window_toast
 from ..app.pipeline_dialog import open_pipeline_text
 from ..app.update_check import local_version
@@ -140,6 +142,7 @@ def build_main_window(ctx):
     ctx.workspace = Workspace(ctx, ctx.stacked_plot_widget)
     root_layout.addWidget(ctx.workspace, stretch=1)
     ctx.data_listeners.append(lambda: QTimer.singleShot(0, ctx.workspace.check_basis))     # windows computed from a recording that went are closed
+    ctx.data_listeners.append(lambda: cancel_pick(ctx))                                    # (a stretch being dragged is of what was on screen)
     ctx.recording_tools = RecordingTools(ctx.workspace)
     ctx.recording_tools.watch(*edit_toolbar.findChildren(QPushButton),
                               *(b for b in toolbar.findChildren(QPushButton) if b.text() in ("Reload", "Analysis")),
@@ -148,6 +151,8 @@ def build_main_window(ctx):
     ctx.status_bar = QStatusBar()
     ctx.win.setStatusBar(ctx.status_bar)
     ctx.status_bar.showMessage("X: -- | Y: -- | Pt: --")
+    ctx.status_bar.addPermanentWidget(build_region_button(ctx))
+    ctx.status_bar.addPermanentWidget(build_baseline_button(ctx))
     ctx.status_bar.addPermanentWidget(_build_pipeline_button(ctx))
     ctx.status_bar.addPermanentWidget(_build_coffee_button())
     ctx.status_bar.addPermanentWidget(_build_citation_button(ctx))
@@ -163,10 +168,10 @@ def build_main_window(ctx):
     shortcut_undo = QShortcut(QKeySequence("Ctrl+Z"), ctx.win)
     shortcut_undo.activated.connect(lambda: _undo_last_action(ctx))
 
-    # Esc: stops what the analysis engine is doing for the window (a long load, a splice's dF/F
-    # re-fit, a group analysis) at its next progress report. Nothing running: nothing happens.
+    # Esc: ends a stretch being dragged on a graph; else stops what the analysis engine is doing for the window (a long load, a
+    # splice's dF/F re-fit, a group analysis) at its next progress report. Neither: nothing happens.
     shortcut_cancel = QShortcut(QKeySequence("Esc"), ctx.win)
-    shortcut_cancel.activated.connect(lambda: cancel_running(ctx))
+    shortcut_cancel.activated.connect(lambda: cancel_pick(ctx) or cancel_running(ctx))
 
     return ctx.win
 

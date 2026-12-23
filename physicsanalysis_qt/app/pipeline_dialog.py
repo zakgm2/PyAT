@@ -39,6 +39,11 @@ REGRESSION_LABELS = {
     "ransac": "RANSAC (excludes severe artifacts entirely)",
     "huber":  "Huber (downweights outliers instead of excluding them)",
 }
+# What a choice is called, where its value alone does not say it.
+CHOICE_LABELS = {"zscore.reference": {"each_event": "A stretch before each event", "recording_region": "A region of each recording that you choose"}}
+REGION_NOTE = ("The region is chosen on each recording and saved with it: after OK, PyAT asks for the open one's, and before a z-score of any recording "
+               "that has none. Change it later with the status bar's Z-score region button.")
+
 REGRESSION_NOTE = ("How the isosbestic (415 nm) stream is regressed onto the signal (465 nm) stream. The three methods can give noticeably different results on the same "
                    "recording (how much of a transient near a motion artifact survives, say): worth trying each one before settling on one for a dataset.")
 
@@ -100,8 +105,9 @@ class OptionEditor(QWidget):
             row.addWidget(self.check)
         elif kind == "choice":
             self.combo = QComboBox()
+            labels = CHOICE_LABELS.get(option.get("name"), {})
             for choice in option["choices"]:
-                self.combo.addItem(choice, choice)
+                self.combo.addItem(labels.get(choice, choice), choice)
             self.combo.currentIndexChanged.connect(self._edited)
             row.addWidget(self.combo)
         else:
@@ -195,6 +201,8 @@ class PipelineDialog(QDialog):
             grid = QGridLayout(box)
             row = self._add_regression(grid, 0) if step["name"] == "motion" else 0
             for option in step["options"]:
+                if option.get("per_recording"):                            # chosen on each recording (analysis/baseline.py), not a setting
+                    continue
                 editor = OptionEditor(option, values.get(option["name"], option["default"]))
                 editor.setToolTip(option["doc"])
                 self.editors[option["name"]] = editor
@@ -203,6 +211,10 @@ class PipelineDialog(QDialog):
                 if option["doc"]:
                     grid.addWidget(_gray(option["doc"]), row + 1, 0, 1, 2)
                 row += 2
+                if option["name"] == "zscore.reference":
+                    self.region_note = _gray(REGION_NOTE)
+                    grid.addWidget(self.region_note, row, 0, 1, 2)
+                    row += 1
             layout.addWidget(box)
 
         self.note = _gray("")
@@ -226,8 +238,19 @@ class PipelineDialog(QDialog):
         for editor in self.editors.values():
             editor.edited.connect(self._refresh_note)
         self.combo_regression.currentIndexChanged.connect(lambda _i: self._refresh_note())
+        if "zscore.reference" in self.editors:
+            self.editors["zscore.reference"].edited.connect(self._show_reference)
+            self._show_reference()
         self._refresh_note()
         fit_dialog_to_content(self, body, min_width=520)
+
+    def _show_reference(self):
+        """Under a region baseline the stretch before each event is not used, and the note says how the region is chosen."""
+        region = self.editors["zscore.reference"].value() == "recording_region"
+        for name in ("zscore.baseline_start_s", "zscore.baseline_end_s"):
+            if name in self.editors:
+                self.editors[name].setEnabled(not region)
+        self.region_note.setVisible(region)
 
     def _add_regression(self, grid, row):
         """The motion-correction method, as the first row of a grid; returns the next free row."""
@@ -267,6 +290,8 @@ class PipelineDialog(QDialog):
         for name, editor in self.editors.items():
             editor.set_value(self.defaults.get(name, editor.option["default"]))
         self.combo_regression.setCurrentIndex(self.combo_regression.findData("ols"))
+        if "zscore.reference" in self.editors:
+            self._show_reference()
         self._refresh_note()
 
 

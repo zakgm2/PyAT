@@ -573,10 +573,10 @@ class TestTheRecordingsToolsAnswerOnlyOnTheRecording(WorkspaceCase):
         self.assertEqual(self.clicks, ["Rescale"])
 
     def test_the_buttons_that_act_on_the_window_in_front_or_open_one_of_their_own_are_not_held_back(self):
-        for name in ("Export View", "Edit Attributes", "Custom Statistics"):
+        for name in ("Export View", "Edit Attributes", "Custom Analysis"):
             self.assertIn(name, self.buttons)
         workspace.present(self.ctx, self.dialog(), "A")
-        for name in ("Export View", "Edit Attributes", "Custom Statistics"):
+        for name in ("Export View", "Edit Attributes", "Custom Analysis"):
             self.toasts.clear()
             press_only(self.buttons[name])
             self.assertEqual(self.ws.currentIndex(), 1, name)

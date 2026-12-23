@@ -7,7 +7,7 @@ with no window of their own (a peak finder's results, the time between markers, 
 
     build_figure(tables, kind, parameters)                       the figure for these tables
     build_figure(tables, "event_peth", parameters, view="trials", sort="peak")
-    build_figure(tables, "group_analysis", settings, which="measures")
+    build_figure(tables, "group_analysis", settings, which="measures_auc")
 
 What a table becomes is decided by its columns, not its name, so the CSVs PyAT exports draw the same as the engine's tables: the figure on screen
 and the one drawn from the files are the same code (draw.py, group.py).
@@ -58,18 +58,19 @@ def _retitle(fig, title):
         fig.suptitle(title, fontweight="bold")
 
 
-def build_figure(tables, kind=None, parameters=None, *, figure=None, view=None, sort=None, which=None, title=None):
+def build_figure(tables, kind=None, parameters=None, *, figure=None, view=None, sort=None, which=None, cell=None, title=None):
     """The figure for these result tables: what the app draws for that analysis, or a generic panel figure. `figure`
     is the factory that makes it (Figure by default; pyplot.figure for a window). Raises NothingToPlot if there is
     nothing the tables can be drawn as. For an Event PETH, `view` is "zscore" (the default), "trials", "auc", "peak" or "bins" and `sort="peak"`
-    orders the heatmap rows by the size of their response; for a group analysis `which` names the figure (traces, heatmap_<marker>, measures,
-    diagnostics); `title` replaces the figure's own title."""
+    orders the heatmap rows by the size of their response; for a group analysis `which` names the figure (traces_<marker>, heatmap_<marker>,
+    measures_<measure>, diagnostics_<measure>, ...; see group.figure_from_tables) and `cell` the cell of a design with factors; `title` replaces the
+    figure's own title."""
     parameters = parameters or {}
     if view is not None and view not in draw.EVENT_PETH_VIEWS:
         raise ValueError(f"view must be one of {', '.join(draw.EVENT_PETH_VIEWS)}, not {view!r}")
     if sort not in (None, "trial", "peak"):
         raise ValueError(f"sort must be \"trial\" or \"peak\", not {sort!r}")
-    fig = group.figure_from_tables(tables, parameters, figure, which=which)
+    fig = group.figure_from_tables(tables, parameters, figure, which=which, cell=cell)
     retitle = True
     if fig is None:
         for build, options in ((draw.event_peth_from_tables, {"view": view or "zscore", "sort_by_peak": sort == "peak", "title": title}),

@@ -3,11 +3,12 @@ backend/recordings.py
 ---------------------
 The window's side of a recording the engine holds. `recording.open` / `recording.view` / `recording.splice` answer with the recording's
 structure as JSON and its arrays as .npy files in the engine's data folder (PyATCLI/engine/wire.py); this module maps those files
-back into the cache dict (ctx.cache) the window draws and analyses, and keeps the three things a request needs to name the recording:
+back into the cache dict (ctx.cache) the window draws and analyses, and keeps the things a request needs to name the recording:
 
     ctx.recording_id          the engine's id for it (None for a source the engine does not hold: PT2, a text field study)
     ctx._active_splices       the splices applied, in order — the engine keeps one variant per list, so Ctrl+Z, removing a splice and
                               Restore Full Recording are asking for an earlier list
+    ctx.live_pipeline         the z-score baseline chosen since it was opened (analysis/baseline.py), sent with every request like the markers
     ctx.cache['markers'] ...  the window's own markers, highlights and text boxes, sent with every request (the engine never holds a second
                               copy of them to keep in step)
 
@@ -74,8 +75,9 @@ def variant_from_wire(wired):
 
 
 def recording_ref(ctx, **extra):
-    """How a request names the loaded recording: the engine's id, the splices applied, and the window's own markers, highlights, text
-    boxes and signal names (see the module docstring). `extra` adds or replaces fields (a different `splices`, say).
+    """How a request names the loaded recording: the engine's id, the splices applied, the window's own markers, highlights, text
+    boxes and signal names, and the pipeline options changed since it was opened (see the module docstring). `extra` adds or replaces fields
+    (a different `splices`, say).
     Raises BackendError (code "no_recording") if the recording is not one the engine holds, or the engine has restarted since it was opened."""
     if ctx.cache is None or ctx.recording_id is None:
         raise BackendError("this recording is not held by the analysis engine", code="no_recording",
@@ -89,6 +91,8 @@ def recording_ref(ctx, **extra):
             ref[key] = ctx.cache[key]
     if ctx._signal_renames:
         ref["signal_labels"] = dict(ctx._signal_renames)
+    if ctx.live_pipeline:
+        ref["pipeline"] = dict(ctx.live_pipeline)
     ref.update(extra)
     return ref
 
@@ -107,6 +111,7 @@ def adopt(ctx, opened):
     ctx.recording_generation = ctx.engine.generation
     ctx.recording_method = opened.regression_method
     ctx.recording_pipeline = dict(opened.pipeline)
+    ctx.live_pipeline = {}
     ctx._signal_renames = dict(opened.signal_labels)
     if previous is not None and previous != opened.id:
         ctx.engine.request("recording.close", {"id": previous})                  # nobody waits for the answer; a stale id is an error nobody reads
@@ -117,6 +122,7 @@ def forget(ctx):
     """The loaded recording is no longer the engine's (a source the engine does not hold took its place)."""
     previous, ctx.recording_id = ctx.recording_id, None
     ctx.recording_pipeline = {}
+    ctx.live_pipeline = {}
     ctx.recording_serial += 1
     if previous is not None:
         ctx.engine.request("recording.close", {"id": previous})

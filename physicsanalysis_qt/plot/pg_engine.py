@@ -67,6 +67,11 @@ class _PanZoomViewBox(pg.ViewBox):
 
     def mouseDragEvent(self, ev, axis=None):
         ctx = self._ctx
+        pick = None if ctx is None else ctx.section_pick
+        if pick is not None and pick.pyqtgraph and ev.button() == Qt.MouseButton.LeftButton:      # a stretch being marked (plot/section_pick.py)
+            ev.accept()
+            pick.drag(self.mapToView(ev.buttonDownPos()).x(), self.mapToView(ev.pos()).x(), ev.isFinish())
+            return
         if ctx is not None and ev.button() == Qt.MouseButton.RightButton:
             from .pg_interaction import _hit_marker_label_pg, _hit_text_annotation_pg
             if ev.isStart():

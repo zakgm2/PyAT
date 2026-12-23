@@ -10,6 +10,8 @@ Where the library's own type is the right thing to hand back (the group settings
 as the port's type: the app uses it through that interface and never by its library name.
 """
 
+import dataclasses
+
 import PyATCLI as pl
 from PyATCLI import outputs as _outputs
 from PyATCLI import viewplan as _viewplan
@@ -64,6 +66,12 @@ class _Recording:
     def trim_range(self, x, first, last):
         return pl.trim_range(x, first, last)
 
+    def spliced_time(self, t, splices):
+        return pl.spliced_time(t, splices)
+
+    def recorded_time(self, t, splices):
+        return pl.recorded_time(t, splices)
+
     def describe_duration(self, seconds):
         return pl.describe_duration(seconds)
 
@@ -74,6 +82,12 @@ class _Markers:
 
     def marker_display_label(self, marker, store_labels):
         return pl.marker_display_label(marker, store_labels)
+
+    def pool_events(self, groups, names):
+        return pl.pool_events(groups, names)
+
+    def pooled_event_name(self, names):
+        return pl.pooled_event_name(names)
 
     def debounce_events(self, times, min_interval):
         return pl.debounce_events(times, min_interval)
@@ -95,6 +109,8 @@ class _Group:
     peak_directions = _group.PEAK_DIRECTIONS
     corrections = _group.CORRECTIONS
     correction_labels = _group.CORRECTION_LABELS
+    all_stratum = _group.ALL_STRATUM
+    all_animals = _group.ALL_ANIMALS
 
     def new_settings(self, **fields):
         if fields.get("pipeline"):
@@ -110,8 +126,41 @@ class _Group:
     def design_summary(self, scans, markers, pre, post):
         return pl.design_summary(scans, markers, pre, post)
 
+    def factor_names(self, entries):
+        return pl.factor_names(entries)
+
+    def factor_levels(self, entries):
+        return pl.factor_levels(entries)
+
+    def is_designed(self, entries):
+        return pl.is_designed(entries)
+
+    def design_problems(self, entries):
+        return pl.design_problems(entries)
+
+    def assign_sessions(self, entries, start_times=None):
+        return pl.assign_sessions(entries, start_times)
+
+    def recording_labels(self, entries):
+        return pl.recording_labels(entries)
+
+    def read_design(self, path):
+        return pl.read_design(path)
+
+    def write_design(self, path, entries):
+        return pl.write_design(path, entries)
+
+    def match_design(self, entries, folders):
+        return pl.match_design(entries, folders)
+
+    def comparison_plan(self, entries, compare):
+        return pl.comparison_plan(entries, compare)
+
     def report_text(self, results):
         return pl.group_report_text(results)
+
+    def comparison_points(self, results):
+        return pl.comparison_points(results)
 
     def results_from_tables(self, tables, parameters=None, notes=None, software=None):
         return _rebuild.results_from_tables(tables, parameters, notes=notes, software=software)
@@ -161,6 +210,35 @@ class _Stats:
 
     def bin_ranges(self, edges):
         return pl.bin_ranges(edges)
+
+    def check_event_baseline(self, start, end, pre, post):
+        return pl.check_event_baseline(start, end, pre, post)
+
+    def event_baseline(self, options, pre, post):
+        return pl.zscore_baseline_window(options, pre, post)
+
+    def uses_region(self, options):
+        return pl.uses_region(options or {})
+
+    def region_problem(self, options, splices, x, y):
+        try:
+            pl.region_reference(x, y, pl.zscore_options({"pipeline": dict(options or {}), "applied_splices": list(splices or [])}))
+        except pl.NoBaselineRegion as e:
+            return str(e)
+        return None
+
+    def time_test_defaults(self):
+        return dataclasses.asdict(pl.TimeTests())
+
+    def time_test_problems(self, settings, alpha=0.05):
+        try:
+            wrong = pl.TimeTests.from_dict(settings).problems()
+        except (TypeError, ValueError) as e:
+            wrong = [f"{e}."]
+        return wrong + ([] if 0 < alpha < 1 else ["The significance level must be between 0 and 1."])
+
+    def event_time_tests(self, time_axis, trial_matrix, pre, settings, alpha=0.05, cache=None):
+        return pl.event_time_tests(time_axis, trial_matrix, pre, settings, alpha, (cache or {}).get("pipeline"))
 
     def find_fft_peaks(self, freqs, power, n_peaks=3):
         return pl.find_fft_peaks(freqs, power, n_peaks=n_peaks)

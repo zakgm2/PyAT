@@ -1,7 +1,7 @@
 """
 analysis/custom_statistics.py
 --------------------------------
-"Custom Statistics" picker — the home for dataset-specific analysis
+"Custom Analysis" picker — the home for dataset-specific analysis
 tools that don't belong under the Analysis button (which is reserved
 for things that work on any loaded source, analyzing whichever
 signal the "Plot:" dropdown currently shows: FFT, AUC, Curve Fit,
@@ -64,7 +64,7 @@ _CUSTOM_TOOLS = [
 def _empty_state_message(ctx, source):
     if ctx.cache is None:
         return "No data loaded.\n\nOpen a TDT recording to use these tools."
-    return (f"No custom statistics for {source} data.\n\n"
+    return (f"No custom analysis for {source} data.\n\n"
             "These tools are TDT-only for now.")
 
 
@@ -73,7 +73,7 @@ def launch_custom_statistics(ctx):
     tools = [t for t in _CUSTOM_TOOLS if t["requires_source"] in (None, source)]
 
     dlg = QDialog(ctx.win)
-    dlg.setWindowTitle("Custom Statistics")
+    dlg.setWindowTitle("Custom Analysis")
     fit_to_screen(dlg, 440, 340 if tools else 160)
     layout = QVBoxLayout(dlg)
 

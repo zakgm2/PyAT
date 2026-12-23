@@ -22,6 +22,7 @@ from ..app.window_fit import fit_to_screen
 from ..edit.figure_attributes import EditableFigure
 from ..ui.workspace import present
 from .analysis_picker import add_done_button
+from .baseline import with_region
 from .dispatch import add_stats_export_buttons, export_figure_to_file, get_window
 from .windows import request_analysis
 
@@ -37,8 +38,15 @@ def run_click_analysis(ctx, center_t, name, kind, show):
     if ctx.cache is None:
         return
     pre, post = get_window(ctx)
-    request_analysis(ctx, kind, window_parameters(ctx, center_t, pre, post),
-                     lambda result: show(ctx, center_t, pre, post, result), label=f"{name} at {center_t:.1f}s")
+
+    def _ask():
+        request_analysis(ctx, kind, window_parameters(ctx, center_t, pre, post),
+                         lambda result: show(ctx, center_t, pre, post, result), label=f"{name} at {center_t:.1f}s")
+
+    if kind == "zscore_window":
+        with_region(ctx, _ask)                              # (a z-score against a region the recording does not have yet: chosen first)
+    else:
+        _ask()
 
 
 def report_label(text=""):
@@ -65,6 +73,7 @@ def show_result_window(ctx, center_t, pre, post, *, name, prefix, kind, fig, rep
     """
     store = ctx.cache["store"]
     dlg = QDialog(ctx.win)
+    dlg.follows_event_baseline = kind == "zscore_window"            # (ui/workspace.py closes it once the z-score baseline changes)
     dlg.setWindowTitle(f"{title or name} — {store}  |  centre {center_t:.1f}s  |  -{pre:.0f}s/+{post:.0f}s")
     fit_to_screen(dlg, 700, 650)
     layout = QVBoxLayout(dlg)

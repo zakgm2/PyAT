@@ -19,6 +19,7 @@ from PyATCLI.analysis.group import GroupSpec
 from physicsanalysis_qt import __version__, figures
 from physicsanalysis_qt.context import AppState
 from physicsanalysis_qt.analysis.group import run as gui_run
+from physicsanalysis_qt.analysis.group.results_dialog import GroupResultsDialog
 from physicsanalysis_qt.analysis.group.output import resolve_group_dir
 
 
@@ -77,15 +78,13 @@ class GroupCase(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-        class Dialog:
-            def __init__(inner, parent, ctx, results, group_dir):
-                self.shown.append((results, group_dir))
-                inner.figures = figures.build_all_figures(results)          # what the real dialog does: it draws them once, the run saves them
+        # The window is the real one (a stand-in with figures of its own once hid that the real window had none to save); only showing it is replaced.
+        def show(dialog):                                                   # (with no main window, a window is shown by running it)
+            self.shown.append((dialog.results, dialog.group_dir))
+            self.addCleanup(dialog.deleteLater)
+            return 1
 
-            def exec(inner):
-                return 1
-
-        p = mock.patch("physicsanalysis_qt.analysis.group.results_dialog.GroupResultsDialog", Dialog)
+        p = mock.patch.object(GroupResultsDialog, "exec", show)
         p.start()
         self.addCleanup(p.stop)
 
@@ -102,7 +101,8 @@ class TestStartGroupRun(GroupCase):
         np.testing.assert_allclose(results.pairwise["difference"].to_numpy(), original.pairwise["difference"].to_numpy())
         names = {os.path.basename(p) for p in results.files}
         self.assertIn("analysis_report.txt", names)
-        for stem in ("figure_traces", "figure_measures", "figure_diagnostics", "figure_heatmap_big", "figure_heatmap_small"):
+        for stem in ("figure_traces_big", "figure_traces_small", "figure_measures_auc", "figure_measures_peak", "figure_diagnostics_auc",
+                     "figure_heatmap_big", "figure_heatmap_small"):
             for ext in ("png", "pdf"):
                 self.assertIn(f"{stem}.{ext}", names, f"{stem}.{ext}")
         self.assertTrue(all(os.path.isfile(p) for p in results.files))
@@ -113,7 +113,7 @@ class TestStartGroupRun(GroupCase):
         gui_run.start_group_run(self.ctx, spec(), self.out)
         (results, _), = self.shown
         figures = build_all_figures(results)
-        self.assertEqual({"traces", "measures", "diagnostics"} <= set(figures), True)
+        self.assertEqual({"traces_big", "measures_auc", "diagnostics_auc"} <= set(figures), True)
 
     def test_the_run_saves_the_wizards_settings_with_the_scans_it_was_set_up_from(self):
         scans = [{"folder": f"f{i}", "block_name": f"B{i}", "start_time": "2025-01-01T10:00:00", "groups": {"big": [1.0, 2.0]},

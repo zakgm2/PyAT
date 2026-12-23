@@ -344,15 +344,15 @@ class TestGroupAnalysis(FiguresCase):
         self.assertIn("mean_traces", result.tables)
         self.assertEqual(list(result.tables["mean_traces"].columns), ["marker", "subject", "n_trials", "time", "value"])
 
-    def test_it_is_the_mean_trace_of_every_marker_with_its_sem(self):
+    def test_each_marker_has_its_mean_trace_with_its_sem(self):
         result, raw = self.run_group()
-        fig = self.plot()
-        (traces,) = fig.axes
-        self.assertEqual(traces.get_title(), "G: mean response")
-        self.assertEqual([t.get_text() for t in traces.get_legend().get_texts()][:2], ["big  (n=6)", "small  (n=6)"])
-        expected = np.mean([raw.traces[f"S{i}"]["big"]["mean"] for i in range(6)], axis=0)
-        assert_allclose(self.lines(traces)[0].get_ydata(), expected, rtol=0, atol=1e-12)
-        self.assertEqual(len(traces.collections), 2)                                       # a SEM band per marker
+        for which, marker in ((None, "big"), ("traces_small", "small")):
+            (traces,) = self.plot(which=which).axes
+            self.assertEqual(traces.get_title(), f"G: {marker}, mean response")
+            self.assertEqual(traces.get_legend().get_texts()[0].get_text(), f"{marker}  (n=6)")
+            expected = np.mean([raw.traces[f"S{i}"][marker]["mean"] for i in range(6)], axis=0)
+            assert_allclose(self.lines(traces)[0].get_ydata(), expected, rtol=0, atol=1e-12)
+            self.assertEqual(len(traces.collections), 1)                                       # its SEM band
 
     def test_each_heatmap_has_a_row_per_subject_named_for_it(self):
         _, raw = self.run_group()
@@ -364,42 +364,39 @@ class TestGroupAnalysis(FiguresCase):
 
     def test_each_measure_is_a_bar_per_marker_with_a_dot_per_subject_and_the_comparison_in_stars(self):
         _, raw = self.run_group()
-        fig = self.plot(which="measures")
-        self.assertEqual(fig._suptitle.get_text(), "G: measures by marker")
-        self.assertEqual(len(fig.axes), 2)
-        for ax, title in zip(fig.axes, ("AUC", "Peak amplitude")):
-            self.assertEqual(ax.get_title(), title)
+        for measure, title in (("auc", "AUC"), ("peak", "Peak amplitude")):
+            (ax,) = self.plot(which=f"measures_{measure}").axes
+            self.assertEqual(ax.get_title(), f"G: {title}")
             self.assertEqual(len(ax.patches), 2)
             self.assertEqual([len(c.get_offsets()) for c in ax.collections if isinstance(c, PathCollection)], [6, 6])
             self.assertRegex(ax.texts[0].get_text(), r"^(\*+|ns)$")
-        sub = raw.subject_means
-        bars = fig.axes[0].patches
-        self.assertAlmostEqual(bars[0].get_height(), sub[(sub["measure"] == "auc") & (sub["marker"] == "big")]["mean"].mean(), places=10)
+            sub = raw.subject_means
+            self.assertAlmostEqual(ax.patches[0].get_height(), sub[(sub["measure"] == measure) & (sub["marker"] == "big")]["mean"].mean(), places=10)
 
-    def test_the_diagnostics_are_residuals_and_a_q_q_plot_per_measure(self):
+    def test_the_diagnostics_of_a_measure_are_its_residuals_and_a_q_q_plot(self):
         self.run_group()
-        fig = self.plot(which="diagnostics")
-        self.assertEqual([ax.get_title() for ax in fig.axes],
-                         ["AUC: residuals", "AUC: Q-Q", "Peak amplitude: residuals", "Peak amplitude: Q-Q"])
+        fig = self.plot(which="diagnostics_auc")
+        self.assertEqual([ax.get_title() for ax in fig.axes], ["Residuals vs fitted", "Q-Q"])
+        self.assertEqual(fig._suptitle.get_text(), "G: AUC, model diagnostics (trial-level)")
 
     def test_a_figure_that_is_not_there_names_the_ones_that_are(self):
         self.run_group()
-        with self.assertRaisesRegex(ValueError, "No figure 'heatmap_huge'.*traces, heatmap_big, heatmap_small, measures, diagnostics"):
+        with self.assertRaisesRegex(ValueError, "No figure 'heatmap_huge'.*traces_big, traces_small, heatmap_big, heatmap_small, measures_auc, measures_peak"):
             self.plot(which="heatmap_huge")
 
     def test_a_group_written_to_a_folder_is_plotted_from_the_folder(self):
         out = os.path.join(self.tmp, "G")
         self.run_group(out_dir=out)
-        self.assertEqual(self.plot().axes[0].get_title(), "G: mean response")
-        self.assertEqual(draw_path(out, which="measures").axes[0].get_title(), "AUC")   # or the folder it was written to, named
+        self.assertEqual(self.plot().axes[0].get_title(), "G: big, mean response")
+        self.assertEqual(draw_path(out, which="measures_auc").axes[0].get_title(), "Group analysis: AUC")   # or the folder it was written to, named
 
     def test_a_group_folder_with_its_settings_is_plotted_under_the_group_s_own_name(self):
         from tests.figure_fixtures import simulated_spec
         out = os.path.join(self.tmp, "G")
         self.run_group(out_dir=out)
-        self.assertEqual(draw_path(out).axes[0].get_title(), "Group analysis: mean response")     # tables alone: the spec is inferred
+        self.assertEqual(draw_path(out).axes[0].get_title(), "Group analysis: big, mean response")     # tables alone: the spec is inferred
         pl.write_group_settings(out, simulated_spec(), [])                                           # what the app and `group --out` leave beside them
-        self.assertEqual(draw_path(out).axes[0].get_title(), "G: mean response")
+        self.assertEqual(draw_path(out).axes[0].get_title(), "G: big, mean response")
 
 
 
@@ -424,7 +421,7 @@ class TestWhatCanBeAskedOfAFigure(FiguresCase):
 
     def test_a_view_or_sort_it_does_not_know_is_refused(self):
         self.run_kind("event_peth", {"event": "L1P¹", "pre_s": 10, "post_s": 20})
-        with self.assertRaisesRegex(ValueError, "view must be one of zscore, trials, auc, peak, bins, not 'sideways'"):
+        with self.assertRaisesRegex(ValueError, "view must be one of zscore, trials, auc, peak, bins, clusters, interval, not 'sideways'"):
             self.plot(view="sideways")
         with self.assertRaisesRegex(ValueError, "sort must be .trial. or .peak., not 'up'"):
             self.plot(sort="up")

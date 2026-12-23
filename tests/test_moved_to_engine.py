@@ -157,18 +157,24 @@ class TestCurveFitDialog(WindowCase):
         dlg = self.open_dialog()
         self.assertIn("R2 =", dlg.result_lbl.text())
         self.assertGreater(len(dlg.last_fit_results), 0)
-        self.assertTrue(dlg.recalc_btn.isEnabled())
 
-    def test_recalculating_asks_again_with_the_model_chosen_and_disables_the_button_meanwhile(self):
+    def test_another_model_or_window_is_fitted_by_itself(self):
         dlg = self.open_dialog()
         before = dlg.result_lbl.text()
         dlg.model_combo.setCurrentIndex(1)
-        dlg._run_fit()
-        self.assertFalse(dlg.recalc_btn.isEnabled())
+        self.assertTrue(dlg.auto.pending())
+        dlg.auto.flush()
         self.settle()
-        self.assertTrue(dlg.recalc_btn.isEnabled())
         self.assertNotEqual(dlg.result_lbl.text(), before)
         self.assertEqual(dlg.last_fit_results[0]["model"], dlg.model_combo.currentText())
+        with mock.patch.object(curve_fit, "request_analysis") as asked:
+            dlg.win_entry.editingFinished.emit()                                              # the field left as it was
+            dlg.auto.flush()
+            asked.assert_not_called()
+            dlg.win_entry.setText("12")
+            dlg.win_entry.editingFinished.emit()
+            dlg.auto.flush()
+        self.assertEqual(asked.call_args.args[2]["window_s"], 12.0)
 
     def test_closing_the_dialog_before_the_answer_comes_is_harmless(self):
         dlg = self.open_dialog()

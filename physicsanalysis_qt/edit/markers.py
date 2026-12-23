@@ -682,6 +682,31 @@ def toggle_marker_mode(ctx):
                                 "click Add Marker again to stop")
 
 
+def mark_events(ctx, name, times):
+    """Puts the occurrences of the event `name` (as the analyses list it) at `times` on the plot, as Add Marker's bulk add does: each a copy of what
+    was detected, so the analyses, which count a (name, time) once, do not count it twice. One that is on the plot already is left alone.
+    Returns how many were added."""
+    from ..plot.plotting import simple_plot
+    if ctx.cache is None:
+        return 0
+
+    def key(marker):
+        return api.markers.marker_display_label(marker, ctx.store_labels), float(marker['time'])
+
+    there = {key(m) for m in ctx.cache['markers']}
+    wanted = {(name, float(t)) for t in times} - there
+    to_add = {}
+    for m in ctx.cache.get('detected_markers', []):
+        if key(m) in wanted:
+            to_add.setdefault(key(m), {**m, 'fontsize': m.get('fontsize', DEFAULT_MARKER_FONT_SIZE)})
+    if to_add:
+        before = undo.snapshot(ctx)
+        ctx.cache['markers'].extend(sorted(to_add.values(), key=lambda m: m['time']))
+        undo.push(ctx, f"added {len(to_add)} marker(s)", before)
+        simple_plot(ctx)
+    return len(to_add)
+
+
 def place_marker(ctx, t):
     """Stamp a marker at time t using the currently configured marker_stamp.
     No dialog — placement mode stays active for repeated clicks until the

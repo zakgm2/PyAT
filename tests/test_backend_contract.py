@@ -162,6 +162,62 @@ class BackendContract:
         self.assertIsInstance(saved, dict)
         self.assertEqual(saved["pre"], settings.pre)
 
+    def test_a_design_names_its_recordings_and_numbers_their_sessions(self):
+        g = self.b.group
+        entries = [{"subject": "a", "folder": "one"}, {"subject": "a", "folder": "two"}, {"subject": "b", "folder": "three"}]
+        self.assertTrue(g.is_designed(entries))
+        self.assertFalse(g.is_designed(entries[1:]))
+        self.assertEqual(g.factor_names(entries), [])
+        self.assertEqual(g.factor_names([{"subject": "a", "folder": "one", "factors": {"condition": "x"}}]), ["condition"])
+        numbered = g.assign_sessions(entries)
+        self.assertEqual([e["session"] for e in numbered], [1, 2, 1])
+        self.assertNotIn("session", entries[0])
+        labels = g.recording_labels(numbered)
+        self.assertEqual(len(set(labels)), 3)
+        self.assertEqual(list(g.design_problems(numbered)), [])
+        self.assertTrue(g.design_problems([{"subject": " ", "folder": "one"}]))
+
+    def test_a_design_is_written_read_back_and_matched_to_folders(self):
+        g = self.b.group
+        with tempfile.TemporaryDirectory() as tmp:
+            one, two = os.path.join(tmp, "one"), os.path.join(tmp, "two")
+            path = g.write_design(os.path.join(tmp, "design.csv"), [{"folder": one, "subject": "a", "session": 1}, {"folder": two, "subject": "b", "session": 1}])
+            entries = g.read_design(path)
+            self.assertEqual([e["subject"] for e in entries], ["a", "b"])
+            matched, unused = g.match_design(entries, [one])
+            self.assertEqual((matched[one]["subject"], [e["subject"] for e in unused]), ("a", ["b"]))
+            empty = os.path.join(tmp, "empty.csv")
+            open(empty, "w").close()
+            with self.assertRaises(ValueError):
+                g.read_design(empty)
+
+    def test_comparing_a_factor_says_what_would_be_tested(self):
+        g = self.b.group
+        entries = [{"subject": s, "folder": f"{s}{c}{k}", "factors": {"condition": c}} for s in ("a", "b") for c in ("x", "y") for k in (1, 2)]
+        plan = g.comparison_plan(entries, "condition")
+        self.assertEqual([(r["subject"], r["level_a"], r["level_b"], r["n_a"], r["n_b"]) for r in plan["within"]], [("a", "x", "y", 2, 2), ("b", "x", "y", 2, 2)])
+        self.assertTrue(all(0 < r["p_smallest"] <= 1 for r in plan["within"]))
+        self.assertEqual([r["n_subjects"] for r in plan["across"]], [2])
+        self.assertEqual(g.comparison_plan(entries, "dose"), {"within": [], "across": [], "missing": []})
+
+    def test_a_compared_designs_points_carry_each_animals_mean_in_each_level(self):
+        import types
+
+        import pandas as pd
+
+        g = self.b.group
+        entries = [{"subject": s, "folder": f"{s}{c}{k}", "factors": {"condition": c}, "session": k} for s in ("a", "b") for c in ("x", "y") for k in (1, 2)]
+        self.assertEqual({n: list(v) for n, v in g.factor_levels(entries).items()}, {"condition": ["x", "y"]})
+        self.assertTrue(g.all_stratum and g.all_animals and g.all_stratum != g.all_animals)
+        means = pd.DataFrame([{"cell": e["factors"]["condition"], "condition": e["factors"]["condition"], "subject": e["subject"], "session": e["session"],
+                               "marker": "m", "measure": "auc", "n": 3, "mean": float(i)} for i, e in enumerate(entries)])
+        spec = g.new_settings(group_name="G", subjects=entries, markers=["m"], metrics=["auc"], compare="condition")
+        points = g.comparison_points(types.SimpleNamespace(spec=spec, session_means=means))
+        self.assertEqual(list(points["level_mean"]), [0.5, 0.5, 2.5, 2.5, 4.5, 4.5, 6.5, 6.5])
+        self.assertEqual(set(points["stratum"]), {g.all_stratum})
+        plain = types.SimpleNamespace(spec=g.new_settings(group_name="G", subjects=entries, markers=["m"]), session_means=means)
+        self.assertEqual(len(g.comparison_points(plain)), 0)
+
     # ---- naming signals
     def test_two_signals_cannot_share_a_name(self):
         r = self.b.recording
@@ -219,6 +275,25 @@ class BackendContract:
         auc = self.b.stats.auc_from_trace(np.array([0.0, 1.0, 2.0]), np.array([1.0, 1.0, 1.0]))
         self.assertAlmostEqual(auc["total_auc"], 2.0)
 
+    def test_the_time_resolved_tests_of_a_set_of_trials(self):
+        stats = self.b.stats
+        defaults = stats.time_test_defaults()
+        self.assertEqual((defaults["cluster"], defaults["bootstrap"], defaults["consecutive_s"]), (False, False, None))
+        self.assertEqual(stats.time_test_problems({"cluster": True}), [])
+        self.assertTrue(stats.time_test_problems({"permutations": 3}))
+        self.assertTrue(stats.time_test_problems({}, alpha=0))
+        t = np.linspace(-2.0, 4.0, 61)
+        trials = np.random.default_rng(0).normal(0, 0.1, (8, 61)) + np.where(t >= 0, 2.0, 0.0)
+        done = stats.event_time_tests(t, trials, 2.0, {"cluster": True, "bootstrap": True})
+        self.assertTrue({"tables", "summary", "notes", "consecutive_s"} <= set(done))
+        self.assertEqual(list(done["tables"]["time_tests"]["procedure"]), ["cluster permutation", "bootstrap"])
+        self.assertTrue({"start_s", "end_s", "sign", "mass", "p", "significant"} <= set(done["tables"]["time_clusters"].columns))
+        self.assertTrue(done["tables"]["time_clusters"]["significant"].any())
+        self.assertTrue({"time_from_event_s", "mean", "lower", "upper", "sustained"} <= set(done["tables"]["time_band"].columns))
+        self.assertTrue(done["tables"]["time_band"]["sustained"].any())
+        self.assertGreater(done["consecutive_s"], 0)
+        self.assertEqual(stats.event_time_tests(t, trials, 2.0, {})["tables"], {})
+
     # ---- where an export lands
     def test_folder_names_are_safe_and_paths_are_never_overwritten(self):
         o = self.b.outputs
@@ -267,8 +342,53 @@ class BackendContract:
         self.assertEqual(g.new_settings(pipeline={"smoothing.window_s": 1.5}, smooth_seconds=0.2).smooth_seconds, 0.2)         # (what is given is used)
         self.assertEqual(g.new_settings(pipeline={"smoothing.window_s": 1.5}).to_dict()["pipeline"], {"smoothing.window_s": 1.5})
 
+    def test_the_stretch_a_trial_is_z_scored_against(self):
+        s = self.b.stats
+        self.assertEqual(tuple(s.event_baseline(None, 5.0, 4.0)), (-5.0, 0.0))
+        self.assertEqual(tuple(s.event_baseline({"zscore.baseline_start_s": -2.0, "zscore.baseline_end_s": -0.5}, 5.0, 4.0)), (-2.0, -0.5))
+        self.assertEqual(tuple(s.event_baseline({"zscore.baseline_start_s": -9.0, "zscore.baseline_end_s": -7.0}, 5.0, 4.0)), (-5.0, 4.0))      # (none of it inside)
+
+    def test_under_a_region_baseline_no_stretch_of_the_window_is_the_baseline(self):
+        s = self.b.stats
+        region = {"zscore.reference": "recording_region"}
+        self.assertTrue(s.uses_region(region))
+        self.assertFalse(s.uses_region({}))
+        self.assertIsNone(s.event_baseline(region, 5.0, 4.0))
+
+    def test_it_says_whether_a_recording_has_a_usable_baseline_region(self):
+        s = self.b.stats
+        x = np.arange(0, 100, 0.05)
+        y = np.sin(x)
+        self.assertIsNone(s.region_problem({}, [], x, y))                                      # (not asked for)
+        region = {"zscore.reference": "recording_region"}
+        self.assertIsInstance(s.region_problem(region, [], x, y), str)                          # (none chosen)
+        chosen = {**region, "zscore.region_start_s": 10.0, "zscore.region_end_s": 30.0}
+        self.assertIsNone(s.region_problem(chosen, [], x, y))
+        self.assertIsInstance(s.region_problem({**chosen, "zscore.region_end_s": 11.0}, [], x, y), str)      # (too few samples)
+
+    def test_times_move_through_cuts_and_back(self):
+        r = self.b.recording
+        cut = [{"mode": "cut_out", "start": 10.0, "end": 15.0}]
+        self.assertEqual(r.spliced_time(5.0, cut), 5.0)
+        self.assertEqual(r.spliced_time(20.0, cut), 15.0)
+        self.assertEqual(r.recorded_time(15.0, cut), 20.0)
+
+    def test_a_baseline_that_does_not_fit_the_window_is_refused_in_words(self):
+        s = self.b.stats
+        for fine in ((-2.0, -0.5), (None, -1.0), (None, 0.0), (-5.0, 4.0)):
+            s.check_event_baseline(*fine, 5.0, 4.0)
+        for wrong in ((1.0, 0.0), (-9.0, -1.0), (-1.0, 6.0)):
+            with self.assertRaises(ValueError):
+                s.check_event_baseline(*wrong, 5.0, 4.0)
+
     def test_markers_are_grouped_by_name(self):
         self.assertIsInstance(self.b.markers.group_by_name({"markers": [], "store_labels": {}}, {}), dict)
+
+    def test_events_are_pooled_by_time_with_the_names_each_came_from(self):
+        pooled = self.b.markers.pool_events({"a": [3.0, 1.0], "b": [2.0, 3.0]}, ["a", "b"])
+        self.assertEqual(list(pooled), [1.0, 2.0, 3.0])
+        self.assertEqual(pooled[3.0], ["a", "b"])
+        self.assertTrue(self.b.markers.pooled_event_name(["a", "b"]))
 
     def test_the_versions_the_error_log_starts_with(self):
         v = self.b.software_versions({"name": "PyAT", "version": "9.9.9"})

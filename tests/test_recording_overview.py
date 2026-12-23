@@ -20,6 +20,7 @@ from PyATCLI import reproduce as R
 
 from physicsanalysis_qt import figures
 from physicsanalysis_qt.analysis import custom_statistics, overview
+from physicsanalysis_qt.figures import restyle
 
 from tests.test_draw_exported_csv import ExportingCase, QUIET_TOAST, draw_csv
 from tests.test_gui_reproduces import GuiCase, TOL
@@ -86,6 +87,93 @@ class TestTheFigure(unittest.TestCase):
         short_x, short_y = figures.draw._thin(x[:5000], y[:5000])                            # a short trace is drawn as it is
         self.assertEqual(len(short_x), 5000)
 
+    def test_the_end_of_a_recording_is_drawn_whatever_its_length(self):
+        for n in (10_001, 24_000, 24_999, 1_000_003):                                          # none a whole number of stretches
+            y = np.random.default_rng(5).standard_normal(n)
+            y[-1000], y[-900] = 40.0, -35.0                                                    # a spike and a dip near the very end
+            x = np.arange(n) / 100.0
+            xs, ys = figures.draw._thin(x, y)
+            self.assertIn(40.0, ys, n)
+            self.assertIn(-35.0, ys, n)
+            self.assertLess(xs[0], np.ceil(n / figures.draw.OVERVIEW_STRETCHES) / 100.0, n)      # the first stretch has a sample
+            self.assertEqual(xs[-1], x[-1], n)
+            self.assertLessEqual(float(np.diff(xs).max()), 2 * np.ceil(n / figures.draw.OVERVIEW_STRETCHES) / 100.0 + 1e-9, n)   # no hole anywhere
+
+    def test_overlaid_the_ticked_traces_are_on_one_plot(self):
+        table = overview_table()
+        fig = figures.new_recording_overview_figure()
+        axes = figures.draw_recording_overview(fig, time=table["time_s"].to_numpy(), panels=figures.overview_panels(table), overlay=True)
+        self.assertEqual([[line.get_label() for line in ax.lines] for ax in axes], [["Control", "Signal", "Control Fit"], ["Z-Score"], ["ΔF/F"]])
+        self.assertEqual([ax.get_ylabel() for ax in axes], ["Control, Signal, Control Fit", "Z-Score", "ΔF/F"])       # a y axis for what is measured alike
+        self.assertTrue(all(axes[0].get_shared_x_axes().joined(axes[0], ax) for ax in axes))
+        self.assertEqual(tuple(axes[0].get_xlim()), (0.0, table["time_s"].iloc[-1]))
+        self.assertEqual([t.get_text() for t in axes[0].get_legend().get_texts()], PANELS)
+        self.assertEqual(len({line.get_color() for ax in axes for line in ax.lines}), 5)             # every trace told apart
+        data = figures.figure_tables(fig)["data"]
+        self.assertEqual(sorted(set(data["series"])), sorted(PANELS))
+
+    def test_overlaid_traces_that_are_measured_alike_have_one_axis(self):
+        table = overview_table(300)
+        fig = figures.new_recording_overview_figure()
+        chosen = [p for p in figures.overview_panels(table) if p[0] in ("Control", "Signal")]
+        (ax,) = figures.draw_recording_overview(fig, time=table["time_s"].to_numpy(), panels=chosen, overlay=True)
+        self.assertEqual([line.get_label() for line in ax.lines], ["Control", "Signal"])
+        self.assertEqual(fig._suptitle.get_fontsize(), self._title_size(table))                      # the words are as large as in the stacked view
+
+    def _title_size(self, table):
+        fig = figures.new_recording_overview_figure()
+        figures.draw_recording_overview(fig, time=table["time_s"].to_numpy(), panels=figures.overview_panels(table))
+        return fig._suptitle.get_fontsize()
+
+    def test_overlaid_the_legend_stays_off_the_plot_through_an_edit(self):
+        table = overview_table(300)
+        fig = figures.new_recording_overview_figure()
+        axes = figures.draw_recording_overview(fig, time=table["time_s"].to_numpy(), panels=figures.overview_panels(table), overlay=True)
+        parts = restyle.describe(fig)
+        self.assertEqual([e.key for lp in parts.legends for e in lp.entries], PANELS)               # one legend, naming the lines of every axis
+        self.assertEqual(len(parts.grids), 1)                                                       # one grid: two would not line up
+        restyle.apply(fig, parts, restyle.FigureEdits(colors={"Z-Score: Z-Score": "#000000"}))
+        fig.canvas.draw()
+        legend = axes[0].get_legend()
+        self.assertEqual([t.get_text() for t in legend.get_texts()], PANELS)
+        self.assertGreaterEqual(legend.get_window_extent().y0, axes[0].get_window_extent().y1)      # still above the plot
+
+    def test_the_ratio_columns_are_not_panels(self):
+        table = overview_table(100)
+        table["Signal / Control"] = table["Signal"] / table["Control"]
+        self.assertEqual([name for name, _ in figures.overview_panels(table)], PANELS)
+        self.assertEqual([(n, top, bottom) for n, _, top, bottom in figures.overview_ratios(table)], [("Signal / Control", "Signal", "Control")])
+        self.assertEqual(figures.overview_ratios(table.drop(columns="Control")), [])           # (nothing to say what it divides)
+
+    def test_overlaid_the_ratios_are_on_a_strip_underneath(self):
+        table = overview_table(30_000)
+        ratio = (table["Signal"] / table["Control"]).to_numpy().copy()
+        ratio[:5000] = np.nan                                                                  # the light off
+        ratio[20_001] = 9.0
+        fig = figures.new_recording_overview_figure()
+        axes = figures.draw_recording_overview(fig, time=table["time_s"].to_numpy(), panels=figures.overview_panels(table)[:2], overlay=True,
+                                               ratios=[("Signal / Control", ratio, "Control", 2.0)])
+        main, strip = axes
+        self.assertEqual([line.get_label() for line in strip.lines], ["Signal / Control (median 2.00)"])
+        self.assertEqual((strip.get_ylabel(), strip.get_xlabel(), main.get_xlabel()), ("Ratio", "Time (s)", ""))
+        self.assertTrue(main.get_shared_x_axes().joined(main, strip))
+        self.assertEqual(strip.lines[0].get_color(), main.lines[0].get_color())                # the colour of what it is divided by
+        y = strip.lines[0].get_ydata()
+        self.assertEqual(float(np.nanmax(y)), 9.0)                                             # the thinning keeps its extremes beside the empty stretch
+        self.assertTrue(np.isnan(y[strip.lines[0].get_xdata() < 49.0]).all())                  # and the empty stretch stays empty
+        parts = restyle.describe(fig)
+        self.assertEqual(len(parts.grids), 2)
+        restyle.apply(fig, parts, restyle.FigureEdits())
+        fig.canvas.draw()
+        self.assertGreaterEqual(strip.get_legend().get_window_extent().y0, strip.get_window_extent().y1)      # off the data, still
+        self.assertIn("Signal / Control (median 2.00)", set(figures.figure_tables(fig)["data"]["series"]))
+
+    def test_one_panel_overlaid_is_that_panel(self):
+        table = overview_table(100)
+        fig = figures.new_recording_overview_figure()
+        (ax,) = figures.draw_recording_overview(fig, time=table["time_s"].to_numpy(), panels=figures.overview_panels(table)[:1], overlay=True)
+        self.assertEqual(ax.get_title(loc="left"), "Control")
+
     def test_with_no_panel_ticked_the_figure_says_so(self):
         fig = figures.new_recording_overview_figure()
         (ax,) = figures.draw_recording_overview(fig, time=overview_table(50)["time_s"].to_numpy(), panels=[])
@@ -138,7 +226,7 @@ class TestTheWindow(OpenOverview, GuiCase):
         self.assertEqual(dlg.windowTitle(), "Recording Overview — Rat7-250101-101010")
         self.assertEqual([ax.get_title(loc="left") for ax in dlg.fig.axes], PANELS)
         table = dlg.tables["overview"]
-        self.assertEqual(list(table.columns), ["time_s", *PANELS])
+        self.assertEqual(list(table.columns), ["time_s", *PANELS, "Signal / Control", "Signal / Control Fit"])      # (the ratios, for the overlay)
         self.assertLessEqual(len(table), overview.DRAW_ROWS + 10)                               # (thinned for drawing: 40,000 samples)
         self.assertEqual(table["time_s"].iloc[0], 0.0)
         self.assertEqual(dlg.params, {"signal": "normalized", "method": "standard", "max_points": overview.DRAW_ROWS})
@@ -155,18 +243,17 @@ class TestTheWindow(OpenOverview, GuiCase):
         self.assertEqual(float(z.max()), float((dff.max() - dff.mean()) / dff.std()))           # every sample counts, though not every sample is a row
         self.assertAlmostEqual(dlg.summary["zscore_mean"], float(dff.mean()), places=9)
 
-    def test_picking_the_signal_or_the_method_and_updating_z_scores_again_in_place(self):
+    def test_picking_the_signal_or_the_method_z_scores_again_in_place_by_itself(self):
         dlg = self.open()
         before = dlg.tables["overview"]["Z-Score"].to_numpy().copy()
         dlg.method_combo.setCurrentIndex(dlg.method_combo.findData("robust"))
         dlg.signal_combo.setCurrentIndex(dlg.signal_combo.findData("main_driver"))
         with mock.patch("physicsanalysis_qt.app.background._new_toast", return_value=QUIET_TOAST):
-            dlg.btn_update.click()
+            dlg.auto.flush()                                                              # (done by itself a moment after)
         self.assertEqual(dlg.params, {"signal": "main_driver", "method": "robust", "max_points": overview.DRAW_ROWS})
         self.assertFalse(np.array_equal(dlg.tables["overview"]["Z-Score"].to_numpy()[: len(before)], before[: len(dlg.tables["overview"])]))
         self.assertTrue(dlg.lbl_summary.text().startswith("Z-Score of Main Driver (x465A) (robust)"))
         self.assertEqual(dlg.fig._suptitle.get_text(), "Recording Overview — Z-score of main_driver (robust)")
-        self.assertTrue(dlg.btn_update.isEnabled())
         self.assertEqual(len(dlg.fig.axes), 5)                                                   # redrawn in the same figure
 
     def test_a_library_without_the_analysis_says_how_to_update_it(self):
@@ -371,7 +458,7 @@ class TestChoosingThePanels(OpenOverview, GuiCase):
         self.tick(dlg, "Control", False)
         dlg.method_combo.setCurrentIndex(dlg.method_combo.findData("robust"))
         with mock.patch("physicsanalysis_qt.app.background._new_toast", return_value=QUIET_TOAST):
-            dlg.btn_update.click()
+            dlg.auto.flush()                                                              # (done by itself a moment after)
         self.assertEqual(self.titles(dlg), ["Signal", "Control Fit", "Z-Score", "ΔF/F"])
         self.assertEqual(dlg.params["method"], "robust")
         self.assertNotIn("panels", dlg.params)                                                   # (the engine is asked for every panel: the list chooses what is drawn)
@@ -385,6 +472,79 @@ class TestChoosingThePanels(OpenOverview, GuiCase):
         record = self.rec.figures[-1]["provenance"]
         self.assertEqual(record["parameters"]["panels"], ["Signal", "Control Fit", "Z-Score", "ΔF/F"])
         self.assertEqual(record["parameters"]["method"], "standard")
+
+
+class TestTheOverlayBox(OpenOverview, GuiCase):
+    def setUp(self):
+        super().setUp()
+        self.ctx.settings["overview_ratio"] = False                                          # (the ratio strip is TestTheRatiosInTheWindow's)
+
+    def lines(self, dlg):
+        return [[line.get_label() for line in ax.lines] for ax in dlg.fig.axes]
+
+    def test_it_draws_the_ticked_panels_on_one_plot_at_once_and_back(self):
+        dlg = self.open()
+        self.assertFalse(dlg.chk_overlay.isChecked())                                                # stacked, as before, until it is ticked
+        with mock.patch.object(overview._context, "save_settings"):
+            dlg.chk_overlay.setChecked(True)
+            self.assertEqual(self.lines(dlg), [["Control", "Signal", "Control Fit"], ["Z-Score"], ["ΔF/F"]])
+            dlg.panel_list.item(0).setCheckState(Qt.CheckState.Unchecked)                            # the list goes on choosing
+            self.assertEqual(self.lines(dlg), [["Signal", "Control Fit"], ["Z-Score"], ["ΔF/F"]])
+            self.assertIs(self.ctx.settings["overview_overlay"], True)
+            dlg.chk_overlay.setChecked(False)
+        self.assertEqual([ax.get_title(loc="left") for ax in dlg.fig.axes], PANELS[1:])
+        self.assertIs(self.ctx.settings["overview_overlay"], False)
+
+    def test_it_is_remembered(self):
+        self.ctx.settings["overview_overlay"] = True
+        dlg = self.open()
+        self.assertTrue(dlg.chk_overlay.isChecked())
+        self.assertEqual(len(dlg.fig.axes), 3)
+
+
+class TestTheRatiosInTheWindow(OpenOverview, GuiCase):
+    def setUp(self):
+        super().setUp()
+        saving = mock.patch.object(overview._context, "save_settings")
+        saving.start()
+        self.addCleanup(saving.stop)
+
+    def strip(self, dlg):
+        return [line.get_label() for ax in dlg.fig.axes if ax.get_ylabel() == "Ratio" for line in ax.lines]
+
+    def test_overlaying_shows_the_ratios_of_what_is_ticked(self):
+        dlg = self.open()
+        self.assertEqual(self.strip(dlg), [])                                                  # stacked: no ratios
+        self.assertFalse(dlg.chk_ratio.isEnabled())
+        self.assertNotIn("ratios", dlg._provenance()["parameters"])
+        dlg.chk_overlay.setChecked(True)
+        self.assertTrue(dlg.chk_ratio.isEnabled())
+        self.assertEqual([s.split(" (median")[0] for s in self.strip(dlg)], ["Signal / Control", "Signal / Control Fit"])
+        self.assertTrue(all(" (median " in s for s in self.strip(dlg)))
+        self.assertIs(dlg._provenance()["parameters"]["ratios"], True)
+        dlg.panel_list.item(0).setCheckState(Qt.CheckState.Unchecked)                          # Control
+        self.assertEqual([s.split(" (median")[0] for s in self.strip(dlg)], ["Signal / Control Fit"])
+        dlg.chk_ratio.setChecked(False)
+        self.assertEqual(self.strip(dlg), [])
+        self.assertNotIn("ratios", dlg._provenance()["parameters"])
+        self.assertIs(self.ctx.settings["overview_ratio"], False)
+
+    def test_it_asks_for_the_ratios_with_the_traces_so_that_ticking_does_not_run_again(self):
+        dlg = self.open()
+        self.assertIn("Signal / Control", dlg.full_table.columns)
+        self.assertEqual([dlg.panel_list.item(i).text() for i in range(dlg.panel_list.count())], PANELS)     # not in the list of panels
+        self.assertNotIn("ratios", dlg.params)
+        with mock.patch.object(overview, "request_analysis") as asked:
+            dlg.chk_overlay.setChecked(True)
+        asked.assert_not_called()
+
+    def test_export_csv_has_the_ratio_columns_only_when_they_are_on_screen(self):
+        dlg = self.open()
+        with mock.patch.object(overview, "request_analysis") as asked:
+            dlg._export_csv()
+            dlg.chk_overlay.setChecked(True)
+            dlg._export_csv()
+        self.assertEqual([call.args[2].get("ratios") for call in asked.call_args_list], [None, True])
 
 
 class TestWhatIsExported(OpenOverview, GuiCase):

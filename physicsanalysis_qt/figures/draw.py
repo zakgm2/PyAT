@@ -281,7 +281,7 @@ TRIAL_COLORS = [
     '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf',
     '#aec7e8', '#ffbb78', '#98df8a', '#ff9896', '#c5b0d5',
 ]
-EVENT_PETH_VIEWS = ("zscore", "trials", "auc", "peak", "bins")
+EVENT_PETH_VIEWS = ("zscore", "trials", "auc", "peak", "bins", "clusters", "interval")
 MAX_BIN_LINES = 60                                       # the Bins view marks where each bin starts, unless there are more bins than this (a grey wash)
 
 
@@ -300,7 +300,7 @@ def row_order(sub_matrix, sort_by_peak):
 
 
 def draw_event_peth(fig, *, time_axis, trial_matrix, trial_numbers, pre, post, bin_s=1.0, view="zscore",
-                    sort_by_peak=False, signal_label="Normalized", title=None, event_name=""):
+                    sort_by_peak=False, signal_label="Normalized", title=None, event_name="", time_tables=None, time_alpha=0.05, one=None):
     """Clears `fig` and draws the figure for one view on fresh axes, returning them as (ax_heat, ax_line). The figure is
     rebuilt each time, not redrawn over: matplotlib's tight layout leaves its result in the figure, so a redraw can lay out
     differently from a first draw of the same thing — this way the same inputs always give the same picture.
@@ -308,8 +308,12 @@ def draw_event_peth(fig, *, time_axis, trial_matrix, trial_numbers, pre, post, b
     trial_matrix   the checked trials only, one row each (n_trials x n_samples) — the mean, the SEM, and every overlay
                    are of these; trial_numbers[i] is row i's own number (1-based, as in the trial list and the CSVs)
     view           "zscore" (mean +/- SEM), "trials" (every trial's own trace), "auc" (area under the mean shaded),
-                   "peak" (the mean's peak marked), "bins" (the mean-time bins marked)
+                   "peak" (the mean's peak marked), "bins" (the mean-time bins marked); "clusters" and "interval" are drawn as "zscore" is
+                   (the views of the time-resolved tests)
+    time_tables    the tables of the time-resolved tests ("time_clusters", "time_band"; backend stats.event_time_tests): marked on every view of the
+                   mean trace (time_marks), at the level time_alpha
     sort_by_peak   order the heatmap rows by the size of their response; the labels stay the trials' own numbers
+    one            (trace, number): the "trials" view shows that trial alone, the mean of the checked ones faint behind it, its row boxed in the heatmap
 """
     sub_matrix = np.asarray(trial_matrix, dtype=float)
     n_selected = sub_matrix.shape[0]
@@ -346,12 +350,23 @@ def draw_event_peth(fig, *, time_axis, trial_matrix, trial_numbers, pre, post, b
         ax_heat.set_yticks(ticks)
         ax_heat.set_yticklabels([str(numbers[t - 1]) for t in ticks])
         ax_heat.pyat_row_labels = numbers                                             # the data CSV names rows by trial
+        if view == "trials" and one is not None and int(one[1]) in numbers:
+            from matplotlib.patches import Rectangle
+
+            row, tall = numbers.index(int(one[1])) + 1, max(1.0, len(numbers) / 40)    # (round the row, not over it, when there are many)
+            ax_heat.add_patch(Rectangle((-pre, row - tall / 2), pre + post, tall, fill=False, edgecolor="red", linewidth=1.3, clip_on=False))
 
     tfs, lfs, _ = fig_font_sizes(fig)
     ax_heat.set_ylabel("Trial (sorted by peak)" if sort_by_peak else "Trial", fontweight='bold', fontsize=lfs)
     ax_heat.axvline(0, color='red', linestyle='--', alpha=0.7)
 
-    if view == "trials":
+    if view == "trials" and one is not None:
+        trace, number = one
+        if n_selected:
+            ax_line.plot(time_axis, mean_trace, color="#9e9e9e", linewidth=1.2, label="Mean of checked trials")
+        ax_line.plot(time_axis, np.asarray(trace, dtype=float), color=TRIAL_COLORS[(int(number) - 1) % len(TRIAL_COLORS)], linewidth=1.5,
+                     label=f"Trial {int(number)}")
+    elif view == "trials":
         # Every checked trial's own trace, no mean/SEM — a different color per trial (cycled if there are more
         # trials than colors), so trial-to-trial shape/timing differences are visible directly.
         for local_i in range(n_selected):
@@ -377,17 +392,86 @@ def draw_event_peth(fig, *, time_axis, trial_matrix, trial_numbers, pre, post, b
             for b in gp["mean_bins"]:
                 ax_line.axvline(b["bin_start"], color='gray', lw=0.5, alpha=0.3)
 
+    if time_tables and view != "trials" and n_selected > 0:
+        time_marks(ax_line, time_tables, time_alpha)
     ax_line.set_xlim([-pre, post])
     ax_line.set_ylabel(f"Z-Score ({signal_label})", fontweight='bold', fontsize=lfs)
     ax_line.set_xlabel("Time from Event (s)", fontweight='bold', fontsize=lfs)
-    if view != "trials":
-        # Trials view has no labeled artists (a legend entry per trial would be unreadable past a handful of
+    if view != "trials" or one is not None:
+        # All trials at once have no legend (a legend entry per trial would be unreadable past a handful of
         # trials) — color is identified via the trial list instead.
         ax_line.legend(fontsize=lfs * 0.8, loc='upper right')
 
     fig.suptitle(title or f"Event PETH — {event_name}", fontsize=tfs, fontweight='bold')
     _fit(fig, [0, 0, 1, 0.96])
     return ax_heat, ax_line
+
+
+CLUSTER_COLOR, INTERVAL_COLOR = "#000000", "#0072B2"
+
+
+def flags(column):
+    """A column of True / False as booleans, as it is in memory or read back from a CSV."""
+    values = np.asarray(column)
+    return values if values.dtype == bool else np.array([str(v).strip().lower() == "true" for v in values], bool)
+
+
+def true_stretches(time, on):
+    """[(start, end)] of every unbroken run of True in `on`, in the times of `time`."""
+    edges = np.flatnonzero(np.diff(np.r_[0, flags(on).astype(int), 0]))
+    return [(float(time[a]), float(time[b - 1])) for a, b in zip(edges[::2], edges[1::2])]
+
+
+def _bar_step(lines):
+    """The share of the axes' height from one line of bars to the next: less where there are many lines."""
+    return min(0.06, 0.32 / lines)
+
+
+def make_room_for_bars(ax, lines):
+    """Stretches the y axis of `ax` downwards to make room for so many lines of bars: once for axes that share it."""
+    if lines > 0:
+        low, high = ax.get_ylim()
+        ax.set_ylim(low - (0.04 + 1.25 * _bar_step(lines) * lines) * (high - low), high)
+
+
+def draw_bars(ax, rows, lines=None):
+    """Bars under the traces of `ax` that say where something was found: `rows` is [(periods [(start, end)], colour, label[, opacity])], one line of bars each,
+    the first on top. `lines` is how many lines room was made for (make_room_for_bars), if not as many as there are rows."""
+    if not rows:
+        return
+    lines = lines or len(rows)
+    step = _bar_step(lines)
+    left, right = ax.get_xlim()
+    thinnest = (right - left) / 400.0                             # a period of one time point can still be seen
+    for i, (periods, color, label, *opacity) in enumerate(rows):
+        height = 0.035 + step * (lines - 1 - i)                  # in shares of the axes' height
+        for j, (start, end) in enumerate(periods):
+            middle, half = (start + end) / 2.0, max((end - start) / 2.0, thinnest / 2.0)
+            ax.plot([middle - half, middle + half], [height, height], transform=ax.get_xaxis_transform(), color=color, linewidth=4 if step >= 0.05 else 3,
+                    alpha=opacity[0] if opacity else None, solid_capstyle="butt", label=label if j == 0 else None)
+
+
+def period_bars(ax, rows):
+    """draw_bars for axes of their own: the rows with no period take no room, and the room is made."""
+    rows = [row for row in rows if row[0]]
+    make_room_for_bars(ax, len(rows))
+    draw_bars(ax, rows)
+
+
+def time_marks(ax, tables, alpha=0.05):
+    """What the time-resolved tests of an Event PETH found, on the axes of its mean trace: the bootstrap interval as a band, and under the trace a bar for every
+    significant cluster and for every period the interval stayed off zero."""
+    rows = []
+    clusters, band = tables.get("time_clusters"), tables.get("time_band")
+    if clusters is not None and len(clusters):
+        found = clusters[flags(clusters["significant"])]
+        rows.append(([(float(a), float(b)) for a, b in zip(found["start_s"], found["end_s"])], CLUSTER_COLOR, f"Cluster p < {alpha:g}"))
+    if band is not None and len(band):
+        t = band["time_from_event_s"].to_numpy(float)
+        ax.fill_between(t, band["lower"].to_numpy(float), band["upper"].to_numpy(float), color=INTERVAL_COLOR, alpha=0.18, linewidth=0,
+                        label=f"Bootstrap {100 * (1 - alpha):g}%")
+        rows.append((true_stretches(t, band["sustained"]), INTERVAL_COLOR, "Interval off zero"))
+    period_bars(ax, rows)
 
 
 def event_peth_from_tables(tables, parameters, figure=None, view="zscore", sort_by_peak=False, signal_label="Normalized", title=None):
@@ -398,12 +482,15 @@ def event_peth_from_tables(tables, parameters, figure=None, view="zscore", sort_
     time_axis, matrix = wide.columns.to_numpy(float), wide.to_numpy(float)
     pre = parameters.get("pre_s")
     post = parameters.get("post_s")
+    pre = float(pre) if pre is not None else -float(time_axis.min())
+    post = float(post) if post is not None else float(time_axis.max())
+    time_tables = {name: table for name, table in (("time_clusters", find(tables, "start_s", "end_s", "p", "significant")),
+                                                   ("time_band", find(tables, "time_from_event_s", "lower", "upper", "sustained"))) if table is not None}
     fig = new_event_peth_figure(figure)
-    draw_event_peth(fig, time_axis=time_axis, trial_matrix=matrix, trial_numbers=[int(n) for n in wide.index],
-                    pre=float(pre) if pre is not None else -float(time_axis.min()),
-                    post=float(post) if post is not None else float(time_axis.max()),
+    draw_event_peth(fig, time_axis=time_axis, trial_matrix=matrix, trial_numbers=[int(n) for n in wide.index], pre=pre, post=post,
                     bin_s=float(parameters.get("bin_s", 1.0)), view=view, sort_by_peak=sort_by_peak,
-                    signal_label=signal_label, title=title, event_name=str(parameters.get("event", "")))
+                    signal_label=signal_label, title=title, event_name=str(parameters.get("event", "")), time_tables=time_tables,
+                    time_alpha=float(parameters.get("time_alpha") or 0.05))
     return fig
 
 
@@ -421,9 +508,15 @@ def new_event_compare_figure(figure=None):
     return _figure((9, 5.5), figure)
 
 
-def compare_title(events):
-    """"Compare Events — A vs B vs C", or the count when there are too many names to read."""
+def compare_title(events, single=False):
+    """"Compare Events — A vs B vs C", or the count when there are too many names to read. For single occurrences their names carry a time and would not fit:
+    "Compare Occurrences — A (3)" when they are all of one event, "Compare Occurrences (3)" otherwise (the legend names each)."""
     names = [e["event"] for e in events]
+    if single:
+        if not names:
+            return "Compare Occurrences"
+        sources = {name.rsplit(" @ ", 1)[0] for name in names}
+        return f"Compare Occurrences — {sources.pop()} ({len(names)})" if len(sources) == 1 else f"Compare Occurrences ({len(names)})"
     if not names:
         return "Compare Events"
     return "Compare Events — " + " vs ".join(names) if len(names) <= 3 else f"Compare Events ({len(names)} events)"
@@ -443,23 +536,24 @@ def compare_events_from_tables(tables):
     return events
 
 
-def draw_event_compare(fig, *, events, pre, post, signal_label="Normalized", title=None, show_sem=True):
+def draw_event_compare(fig, *, events, pre, post, signal_label="Normalized", title=None, show_sem=True, single=False):
     """Clears `fig` and draws each event's average Z-score as a line (its SEM as a band around it, if `show_sem`) on one set of axes, returning
-    the axes. `events` is [{"event", "t", "mean", "sem", "n"}] as compare_events_from_tables makes it; with none, the figure says so."""
+    the axes. `events` is [{"event", "t", "mean", "sem", "n"}] as compare_events_from_tables makes it; with none, the figure says so. With `single` each
+    series is one occurrence on its own: no band and no count."""
     _clear(fig)
     ax = fig.subplots(1, 1)
-    ax.pyat_panel = "Mean Z-score"                                        # its name in the figure-data CSV
+    ax.pyat_panel = "Z-score" if single else "Mean Z-score"               # its name in the figure-data CSV
     tfs, lfs, _ = fig_font_sizes(fig)
     if not events:                                                        # nothing to draw yet: the words, on blank axes
-        ax.text(0.5, 0.5, "Tick the events to compare,\nthen press Compare", ha="center", va="center", transform=ax.transAxes)
+        ax.text(0.5, 0.5, f"Tick the {'occurrences' if single else 'events'} to compare", ha="center", va="center", transform=ax.transAxes)
         ax.set_axis_off()
-        fig.suptitle(title or compare_title(events), fontsize=tfs, fontweight="bold")
+        fig.suptitle(title or compare_title(events, single), fontsize=tfs, fontweight="bold")
         _fit(fig, [0, 0, 1, 0.96])
         return ax
     for i, e in enumerate(events):
         color = COMPARE_COLORS[i % len(COMPARE_COLORS)]
-        ax.plot(e["t"], e["mean"], color=color, linewidth=1.8, label=e["event"] + (f" (n={e['n']})" if e.get("n") else ""))
-        if show_sem:
+        ax.plot(e["t"], e["mean"], color=color, linewidth=1.8, label=e["event"] + (f" (n={e['n']})" if e.get("n") and not single else ""))
+        if show_sem and not single:
             ax.fill_between(e["t"], e["mean"] - e["sem"], e["mean"] + e["sem"], color=color, alpha=0.2)
     ax.axvline(0, color="red", linestyle="--", alpha=0.7)
     ax.axhline(0, color="gray", linewidth=0.8, alpha=0.5)
@@ -467,7 +561,7 @@ def draw_event_compare(fig, *, events, pre, post, signal_label="Normalized", tit
     ax.set_xlabel("Time from Event (s)", fontweight="bold", fontsize=lfs)
     ax.set_ylabel(f"Z-Score ({signal_label})", fontweight="bold", fontsize=lfs)
     ax.legend(fontsize=lfs * 0.8, loc="upper right")
-    fig.suptitle(title or compare_title(events), fontsize=tfs, fontweight="bold")
+    fig.suptitle(title or compare_title(events, single), fontsize=tfs, fontweight="bold")
     _fit(fig, [0, 0, 1, 0.96])
     return ax
 
@@ -480,7 +574,7 @@ def event_compare_from_tables(tables, parameters, figure=None, show_sem=True, si
     fig = new_event_compare_figure(figure)
     draw_event_compare(fig, events=events, pre=float(pre) if pre is not None else -min(float(e["t"].min()) for e in events),
                        post=float(post) if post is not None else max(float(e["t"].max()) for e in events),
-                       signal_label=signal_label, title=title, show_sem=show_sem)
+                       signal_label=signal_label, title=title, show_sem=show_sem, single=parameters.get("single_times") is not None)
     return fig
 
 
@@ -499,11 +593,23 @@ def overview_panels(table):
     time_s and a Z-Score column (Z-Score (<channel>) for other recordings), or at least two of a TDT overview's panels (a choice of them, in any order)."""
     if not has(table, "time_s"):
         return None
-    names = [str(c) for c in numeric(table, exclude=("time_s",))]
+    ratios = {name for name, *_ in overview_ratios(table)}
+    names = [str(c) for c in numeric(table, exclude=("time_s",)) if str(c) not in ratios]
     scored = any(n == "Z-Score" or n.startswith("Z-Score (") for n in names)
     if not scored and sum(n in OVERVIEW_PANEL_NAMES for n in names) < 2:
         return None
     return [(n, float_array(table[n])) for n in names]
+
+
+def overview_ratios(table):
+    """[(name, values, top, bottom)] for every column "top / bottom" of an overview's table that has the columns it divides: the library's `ratios`."""
+    names = [str(c) for c in numeric(table, exclude=("time_s",))]
+    found = []
+    for name in names:
+        top, sep, bottom = name.partition(" / ")
+        if sep and top in names and bottom in names:
+            found.append((name, float_array(table[name]), top, bottom))
+    return found
 
 
 def overview_title(parameters):
@@ -522,10 +628,12 @@ def _thin(x, y, stretches=OVERVIEW_STRETCHES):
     n = len(y)
     if n <= 4 * stretches:
         return x, y
-    width = n // stretches
-    block = y[:width * stretches].reshape(stretches, width)
-    base = np.arange(stretches) * width
-    rows = np.unique(np.concatenate([base + block.argmin(axis=1), base + block.argmax(axis=1), [n - 1]]))
+    width = -(-n // stretches)                                    # (rounded up: the stretches cover the whole trace, the last one with what is left)
+    count = -(-n // width)
+    block = np.concatenate([y, np.full(count * width - n, y[-1])]).reshape(count, width)      # (filled out with the last sample, which comes first)
+    base = np.arange(count) * width
+    empty = np.isnan(block)                                       # (a ratio has stretches with no value: they are not the lowest or the highest)
+    rows = np.unique(np.concatenate([base + np.where(empty, np.inf, block).argmin(axis=1), base + np.where(empty, -np.inf, block).argmax(axis=1), [n - 1]]))
     return x[rows], y[rows]
 
 
@@ -547,13 +655,94 @@ def new_recording_overview_figure(figure=None, panels=5):
     return _figure((10, max(4.0, 1.7 * panels + 0.9)), figure)
 
 
-def draw_recording_overview(fig, *, time, panels, title=None):
+OVERVIEW_OTHER_COLORS = ("#ef6c00", "#c62828", "#00838f", "#6d4c41", "#ad1457", "#827717")      # for a trace whose own colour another already has
+OVERVIEW_AXIS_NAMES = {"signal": "Signals", "Z-Score": "Z-Score", "ΔF/F": "ΔF/F"}
+
+
+def _overview_unit(name):
+    """Which traces of an overlay can share a y axis: the z-scores, the dF/F, and the signals as recorded."""
+    if name == "Z-Score" or name.startswith("Z-Score ("):
+        return "Z-Score"
+    return "ΔF/F" if name == "ΔF/F" else "signal"
+
+
+def _overlay_colors(names):
+    """A colour for each trace of an overlay: the one its own panel has, or another where a trace before it has that one (Control and Control Fit, say)."""
+    from matplotlib.colors import to_hex
+
+    colors, spare = [], list(OVERVIEW_OTHER_COLORS)
+    for name in names:
+        color = to_hex(_overview_color(name))
+        while color in colors and spare:
+            color = spare.pop(0)
+        colors.append(color)
+    return colors
+
+
+def _draw_ratio_strip(ax, time, ratios, colors, label_size):
+    """The ratios under an overlay, each in the colour of the trace it is divided by, its median in its name."""
+    for name, y, bottom, median in ratios:
+        label = name if median is None else f"{name} (median {median:#.3g})"
+        ax.plot(*_thin(time, y), color=colors.get(bottom, "#212121"), linewidth=0.6, alpha=0.9, label=label)
+    ax.pyat_panel = "Ratio"
+    ax.set_ylabel("Ratio", fontsize=label_size)
+    ax.margins(x=0)
+    ax.pyat_legend_outside = {"bbox_to_anchor": (0.0, 1.0), "ncol": len(ratios)}
+    ax.legend(loc="lower left", fontsize=label_size, frameon=False, **ax.pyat_legend_outside)
+
+
+def _draw_overview_overlaid(fig, time, panels, label_size, ratios=()):
+    """Every one of `panels` on one plot. Traces measured the same way share a y axis (the first on the left, each other one on the right), each axis
+    named for what is drawn against it; the names and colours are in a legend above the plot, off the data. `ratios` ([(name, values, bottom, median)])
+    are drawn on a strip of their own under it. Returns the axes, the strip last."""
+    strip = None
+    if ratios:
+        first, strip = fig.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [3, 1]})
+    else:
+        first = fig.subplots()
+    axes, drawn, handles = {}, {}, []
+    colors = dict(zip((name for name, _ in panels), _overlay_colors([name for name, _ in panels])))
+    for name, y in panels:
+        color = colors[name]
+        unit = _overview_unit(name)
+        ax = axes.get(unit)
+        if ax is None:
+            ax = first if not axes else first.twinx()
+            if len(axes) > 1:                                                 # a third axis stands clear of the second
+                ax.spines["right"].set_position(("axes", 1.0 + 0.08 * (len(axes) - 1)))
+            ax.pyat_twin = bool(axes)                                         # (Edit Attributes' grid is the first axes' only: two would not line up)
+            ax.pyat_panel = OVERVIEW_AXIS_NAMES[unit]
+            axes[unit], drawn[unit] = ax, []
+        handles.append(ax.plot(*_thin(time, y), color=color, linewidth=0.6, alpha=0.8, label=name)[0])
+        drawn[unit].append(name)
+    for unit, ax in axes.items():
+        ax.set_ylabel(", ".join(drawn[unit]), fontsize=label_size)
+        ax.margins(x=0)
+    (strip if strip is not None else first).set_xlabel("Time (s)", fontweight="bold", fontsize=label_size)
+    if strip is not None:
+        _draw_ratio_strip(strip, time, ratios, colors, label_size)
+    if len(time):
+        first.set_xlim(float(time[0]), float(time[-1]))
+    first.pyat_legend_handles = handles                                       # it names the lines of every axis (figures/restyle.py)
+    first.pyat_legend_outside = {"bbox_to_anchor": (0.0, 1.0), "ncol": min(len(handles), 5)}
+    first.legend(handles=handles, loc="lower left", fontsize=label_size, frameon=False, **first.pyat_legend_outside)
+    return [*axes.values(), *([strip] if strip is not None else [])]
+
+
+def draw_recording_overview(fig, *, time, panels, title=None, overlay=False, ratios=()):
     """Clears `fig` and draws each of `panels` ([(name, values)]) on its own axes, one above another, sharing the time axis, each with its name
     as its heading (the bold text above its top-left corner) and its y label. The Control Fit panel shows the fit on the signal it is fitted to.
+    With `overlay` two or more panels are drawn on one plot instead (_draw_overview_overlaid), with `ratios` of them on a strip underneath.
     Long traces are drawn from the lowest and highest sample of each stretch (see _thin), so the picture is the same size however long the
     recording is. Returns the axes."""
     _clear(fig)
     n = len(panels)
+    if overlay and n > 1:
+        tfs, lfs, _ = fig_font_sizes(fig, several=True)                      # (the sizes of the stacked view, however many axes this has)
+        axes = _draw_overview_overlaid(fig, time, panels, lfs, ratios)       # (the legend is the key to the traces: as large as the labels)
+        fig.suptitle(title or "Recording Overview", fontsize=tfs, fontweight="bold")
+        fig.set_layout_engine("tight", rect=[0, 0, 1, 0.97])
+        return axes
     axes = list(np.atleast_1d(fig.subplots(max(n, 1), 1, sharex=True)))
     tfs, lfs, legfs = fig_font_sizes(fig)
     values = dict(panels)

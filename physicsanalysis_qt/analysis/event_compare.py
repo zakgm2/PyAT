@@ -5,13 +5,15 @@ Compare Events: tick several events and overlay the average Z-score of each on o
 each event's peak, latency and AUC side by side underneath. Every event is analysed exactly as the Event PETH window analyses it
 (each occurrence z-scored against its own pre-event baseline, all usable trials averaged), so an event's trace and numbers here
 are the ones Event PETH shows for it; this window only puts them next to each other, in one window setting, so they can be compared.
+In Single occurrences mode, single occurrences are ticked instead (of any events) and each is a trace of its own: that trial as Event PETH
+shows it, with its own peak, latency and AUC.
 
 The analysis is the engine's: the library's `event_compare` (the same one a script or `python -m PyATCLI run event_compare` runs),
 asked for the ticked events with the times the window holds for them. Its two tables are what Export CSV writes (the mean traces,
 or the summary: pick which beside the button) and the figure is drawn from them (figures/draw.py, the same drawing Open Results
 uses), so what is exported is what is on screen, and the provenance record beside an export replays it.
 
-Reached from Custom Statistics, or from the Event PETH window's "Compare events…" button, which starts it with that window's event
+Reached from Custom Analysis, or from the Event PETH window's "Compare events…" button, which starts it with that window's event
 ticked and its window settings. TDT only, like Event PETH: event markers are a TDT concept in this app.
 """
 
@@ -19,7 +21,8 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from .. import figures
@@ -27,14 +30,22 @@ from ..app import errorlog
 from ..app.toasts import show_error, show_window_toast
 from ..app.window_fit import fit_to_screen
 from ..edit.figure_attributes import EditableFigure
+from ..edit.markers import mark_events
 from ..backend import api
 from ..context import get_normalized_signal, signal_short_label
 from ..ui.workspace import present
+from .auto_run import AutoRun, enter_presses_nothing
+from .baseline import with_region
 from .dispatch import add_stats_export_buttons, export_figure_to_file, get_window
 from .windows import request_analysis
 
 NEEDS_NEWER_LIBRARY = ("The analysis engine PyAT started has no 'event_compare' analysis: it is an older PyATCLI than this PyAT needs. "
                        "Update it with: pip install --upgrade PyATCLI")
+
+
+MODE_AVERAGE, MODE_SINGLE = "average", "single"
+MANY_LINES = 20                       # above this many single occurrences the legend is long: said, not stopped
+EVENT_NAME = Qt.ItemDataRole.UserRole + 1            # an event's heading in the occurrence tree: which event it is
 
 
 def summary_text(summary, pre, post, bin_s):
@@ -51,8 +62,9 @@ def summary_text(summary, pre, post, bin_s):
 
 
 class _EventCompareDialog(QDialog):
-    """Stays open: change the ticked events or the window and press Compare to run it again in place."""
+    """Stays open: the plot follows what is ticked and the window typed, computed again by itself on a change (analysis/auto_run.py)."""
 
+    follows_event_baseline = True                 # its traces are z-scored: out of date once the baseline changes (ui/workspace.py)
     TABLES = (("Mean traces", "traces"), ("Summary", "summary"))
 
     def __init__(self, parent, ctx, groups, initial_events=(), window=None):
@@ -63,6 +75,8 @@ class _EventCompareDialog(QDialog):
         self.tables = {}                         # {"traces", "summary"} of those results
         self.events = []                         # the figure's events, from the traces table
         self.notes = []
+        self._said = ""                          # the note last put in a toast
+        self.auto = AutoRun(self, ctx, self._compare)
         key, _, _, _ = get_normalized_signal(ctx)
         self.mode_str = signal_short_label(key)
 
@@ -72,7 +86,7 @@ class _EventCompareDialog(QDialog):
         layout = QVBoxLayout()
         outer.addLayout(layout, stretch=1)
 
-        layout.addWidget(QLabel("Tick the events to overlay (right), then press Compare. Each event is z-scored exactly as in Event PETH."))
+        layout.addWidget(QLabel("Tick what to overlay (right): events, or single occurrences. Trials are z-scored exactly as in Event PETH."))
 
         pre, post, bin_s = window or (get_window(ctx)[0], get_window(ctx)[1], 1.0)
         window_row = QHBoxLayout()
@@ -88,10 +102,6 @@ class _EventCompareDialog(QDialog):
         self.e_bin = QLineEdit(f"{bin_s:g}")
         self.e_bin.setFixedWidth(50)
         window_row.addWidget(self.e_bin)
-        self.btn_compare = QPushButton("Compare")
-        self.btn_compare.setDefault(True)
-        self.btn_compare.clicked.connect(self._compare)
-        window_row.addWidget(self.btn_compare)
         self.chk_sem = QCheckBox("SEM bands")
         self.chk_sem.setChecked(True)
         self.chk_sem.setToolTip("The shaded band around each average is its standard error across that event's trials.")
@@ -136,11 +146,20 @@ class _EventCompareDialog(QDialog):
         right_widget.setLayout(right)
         right_widget.setFixedWidth(230)
         outer.addWidget(right_widget)
-        right.addWidget(QLabel("Events"))
+        right.addWidget(QLabel("Compare"))
+        self.combo_mode = QComboBox()
+        self.combo_mode.addItem("Event averages", userData=MODE_AVERAGE)
+        self.combo_mode.addItem("Single occurrences", userData=MODE_SINGLE)
+        self.combo_mode.setToolTip("Event averages: each event's mean over all its occurrences. Single occurrences: each ticked occurrence is a trace of its own.")
+        right.addWidget(self.combo_mode)
+        self.lbl_list = QLabel("Events")
+        right.addWidget(self.lbl_list)
         pick_row = QHBoxLayout()
         for text, state in (("All", True), ("None", False)):
             btn = QPushButton(text)
             btn.clicked.connect(lambda _checked=False, s=state: self._set_all_ticked(s))
+            if state:
+                btn.setToolTip("In Single occurrences: every occurrence of the events that are open in the list (of all of them if none is).")
             pick_row.addWidget(btn)
         right.addLayout(pick_row)
         self.event_list = QListWidget()
@@ -150,11 +169,36 @@ class _EventCompareDialog(QDialog):
             item.setData(Qt.ItemDataRole.UserRole, name)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked if name in wanted else Qt.CheckState.Unchecked)
+        self.event_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.event_list.customContextMenuRequested.connect(self._event_menu)
+        self.event_list.setToolTip("Right-click an event to put its occurrences on the recording plot as markers.")
         right.addWidget(self.event_list, stretch=1)
+        self.occurrence_tree = QTreeWidget()                                          # Single occurrences: every occurrence of every event, ticked one by one
+        self.occurrence_tree.setHeaderHidden(True)
+        for name in sorted(groups):
+            top = QTreeWidgetItem(self.occurrence_tree, [f"{name}  ({len(groups[name])})"])
+            top.setData(0, EVENT_NAME, name)
+            for number, t in enumerate(sorted(groups[name]), start=1):
+                child = QTreeWidgetItem(top, [f"#{number} — {t:.2f} s"])
+                child.setData(0, Qt.ItemDataRole.UserRole, (name, float(t)))
+                child.setFlags(child.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                child.setCheckState(0, Qt.CheckState.Unchecked)
+            top.setExpanded(name in wanted)
+        self.occurrence_tree.setVisible(False)
+        self.occurrence_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.occurrence_tree.customContextMenuRequested.connect(self._occurrence_menu)
+        self.occurrence_tree.setToolTip("Right-click an occurrence to put it on the recording plot as a marker.")
+        right.addWidget(self.occurrence_tree, stretch=1)
+        self.combo_mode.currentIndexChanged.connect(lambda _i: self._on_mode_changed())
 
         self._redraw()
         if self._ticked():
             self._compare()
+        self.event_list.itemChanged.connect(lambda _item: self.auto.changed())
+        self.occurrence_tree.itemChanged.connect(lambda _item, _column: self.auto.changed())
+        for field in (self.e_pre, self.e_post, self.e_bin):
+            field.editingFinished.connect(self.auto.changed)
+        enter_presses_nothing(self)
 
     # --- what is ticked, what was run
 
@@ -162,10 +206,76 @@ class _EventCompareDialog(QDialog):
         return [self.event_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.event_list.count())
                 if self.event_list.item(i).checkState() == Qt.CheckState.Checked]
 
+    def _single(self):
+        return self.combo_mode.currentData() == MODE_SINGLE
+
+    def _on_mode_changed(self):
+        single = self._single()
+        self.event_list.setVisible(not single)
+        self.occurrence_tree.setVisible(single)
+        self.lbl_list.setText("Occurrences" if single else "Events")
+        self.chk_sem.setEnabled(not single)                               # (a single trace has no spread)
+        if not self.events:
+            self._redraw()                                                # (the words on the empty figure say what to tick)
+        self.auto.changed()
+
+    def _tops(self):
+        return [self.occurrence_tree.topLevelItem(i) for i in range(self.occurrence_tree.topLevelItemCount())]
+
+    def _ticked_occurrences(self):
+        """{event name: [times]} of the occurrences ticked."""
+        out = {}
+        for top in self._tops():
+            for j in range(top.childCount()):
+                child = top.child(j)
+                if child.checkState(0) == Qt.CheckState.Checked:
+                    name, t = child.data(0, Qt.ItemDataRole.UserRole)
+                    out.setdefault(name, []).append(t)
+        return out
+
     def _set_all_ticked(self, ticked):
         state = Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked
+        if self._single():
+            tops = self._tops()
+            if ticked:                                                    # (hundreds of occurrences of every event at once is rarely what is meant)
+                tops = [t for t in tops if t.isExpanded()] or tops
+            for top in tops:
+                for j in range(top.childCount()):
+                    top.child(j).setCheckState(0, state)
+            return
         for i in range(self.event_list.count()):
             self.event_list.item(i).setCheckState(state)
+
+    # --- an event or an occurrence on the recording plot
+
+    def _event_menu(self, pos):
+        item = self.event_list.itemAt(pos)
+        if item is not None:
+            name = item.data(Qt.ItemDataRole.UserRole)
+            self._marker_menu(self.event_list, pos, name, self.groups[name])
+
+    def _occurrence_menu(self, pos):
+        item = self.occurrence_tree.itemAt(pos)
+        if item is None:
+            return
+        one = item.data(0, Qt.ItemDataRole.UserRole)              # (name, time) of an occurrence; an event's heading has its name instead
+        name, times = (one[0], [one[1]]) if one is not None else (item.data(0, EVENT_NAME), self.groups[item.data(0, EVENT_NAME)])
+        self._marker_menu(self.occurrence_tree, pos, name, times)
+
+    def _marker_menu(self, widget, pos, name, times):
+        menu = QMenu(widget)
+        text = f"Place as marker on the plot ({times[0]:.2f} s)" if len(times) == 1 else f"Place all {len(times)} as markers on the plot"
+        menu.addAction(text, lambda: self._place_markers(name, times))
+        menu.exec(widget.viewport().mapToGlobal(pos))
+
+    def _place_markers(self, name, times):
+        added = mark_events(self.ctx, name, times)
+        errorlog.action("markers", tool="Compare Events", added=added)
+        if added:
+            show_window_toast(self.ctx, f"Marked {name} at {times[0]:.2f} s on the recording plot" if len(times) == 1
+                              else f"Added {added} marker(s) for {name} to the recording plot")
+        else:
+            show_window_toast(self.ctx, f"{name} is on the recording plot already")
 
     def _read_window(self):
         default_pre, default_post = get_window(self.ctx)
@@ -181,39 +291,61 @@ class _EventCompareDialog(QDialog):
         """What is on screen as an analyses.py event_compare: the events, the times each had, the window and the bin width."""
         return {"kind": "event_compare", "parameters": dict(self.params)} if self.params is not None else None
 
+    def _clear_results(self):
+        """Nothing is ticked: the figure says so, and there is nothing to export."""
+        self.params, self.tables, self.events, self.notes, self._said = None, {}, [], [], ""
+        self.lbl_summary.setText("")
+        self.setWindowTitle("Compare Events")
+        self._redraw()
+
     def _compare(self):
-        names = self._ticked()
-        if not names:
-            show_error(self.ctx, "Tick at least one event to compare.")
-            return
+        """Runs what is ticked, in the window typed (nothing if that is what is on screen already)."""
         pre, post, bin_s = self._read_window()
-        params = {"events": names, "event_groups": {n: [float(t) for t in self.groups[n]] for n in names},
-                  "pre_s": float(pre), "post_s": float(post), "bin_s": float(bin_s)}
-        errorlog.action("analysis", tool="Compare Events", events=names, pre_s=pre, post_s=post, bin_s=bin_s)
-        self.btn_compare.setEnabled(False)
+        window = {"pre_s": float(pre), "post_s": float(post), "bin_s": float(bin_s)}
+        if self._single():
+            chosen = self._ticked_occurrences()
+            count = sum(len(v) for v in chosen.values())
+            if not count:
+                self._clear_results()
+                return
+            params = {"single_times": chosen, **window}
+            what = f"{count} occurrence(s)"
+        else:
+            names = self._ticked()
+            if not names:
+                self._clear_results()
+                return
+            params = {"events": names, "event_groups": {n: [float(t) for t in self.groups[n]] for n in names}, **window}
+            what = f"{len(names)} event(s)"
+        if params == self.params:
+            return
+        errorlog.action("analysis", tool="Compare Events", mode=self.combo_mode.currentData(), compared=what, pre_s=pre, post_s=post, bin_s=bin_s)
 
         def on_result(result):
-            self.btn_compare.setEnabled(True)
             self.params, self.tables, self.notes = params, result.tables, list(result.notes)
             self.events = figures.compare_events_from_tables(result.tables) or []
             self.lbl_summary.setText(summary_text(result.tables["summary"], pre, post, bin_s))
-            self.setWindowTitle(f"Compare Events — {len(self.events)} event(s) ({self.mode_str})")
+            shown = f"{len(self.events)} {'occurrence(s)' if 'single_times' in params else 'event(s)'}"
+            self.setWindowTitle(f"Compare Events — {shown} ({self.mode_str})")
             self._redraw()
-            show_window_toast(self.ctx, f"Compared {len(self.events)} event(s)" + (f"; {self.notes[0]}" if self.notes else ""))
+            long = f"{len(self.events)} lines: untick some for a shorter legend" if "single_times" in params and len(self.events) > MANY_LINES else ""
+            note = self.notes[0] if self.notes else long
+            if note and note != self._said:                   # (not again on every tick)
+                show_window_toast(self.ctx, note)
+            self._said = note
 
         def on_error(message):
-            self.btn_compare.setEnabled(True)
             show_error(self.ctx, NEEDS_NEWER_LIBRARY if "Unknown analysis" in message and "event_compare" in message
                        else f"Compare Events failed: {message}")
 
-        if request_analysis(self.ctx, "event_compare", params, on_result, label=f"Comparing {len(names)} event(s)", on_error=on_error) is None:
-            self.btn_compare.setEnabled(True)
+        request_analysis(self.ctx, "event_compare", params, on_result, label=f"Comparing {what}", on_error=on_error)
 
     # --- the figure and the CSV
 
     def _redraw(self):
         pre, post = (self.params["pre_s"], self.params["post_s"]) if self.params else self._read_window()[:2]
-        figures.draw_event_compare(self.fig, events=self.events, pre=pre, post=post, signal_label=self.mode_str, show_sem=self.chk_sem.isChecked())
+        single = "single_times" in self.params if self.events and self.params else self._single()      # (what is drawn, or else what is about to be asked)
+        figures.draw_event_compare(self.fig, events=self.events, pre=pre, post=post, signal_label=self.mode_str, show_sem=self.chk_sem.isChecked(), single=single)
         self.editable_figure.drawn()
 
     def _csv_header(self):
@@ -251,5 +383,8 @@ def launch_event_compare(ctx, initial_events=(), window=None):
     if not groups:
         show_error(ctx, "No events found in this recording.")
         return
-    dlg = _EventCompareDialog(ctx.win, ctx, groups, initial_events, window)
-    present(ctx, dlg, "Compare Events")
+
+    def _open():
+        present(ctx, _EventCompareDialog(ctx.win, ctx, groups, initial_events, window), "Compare Events")
+
+    with_region(ctx, _open)                                    # (a region the recording does not have yet: chosen first)

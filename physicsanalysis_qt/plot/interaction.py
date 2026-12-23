@@ -158,8 +158,17 @@ def _try_rename_text_element(ctx, event):
     return False
 
 
+def _picking(ctx, event):
+    """Whether this left press or release belongs to a stretch being dragged on the recording's plot (plot/section_pick.py), which has it to itself."""
+    return ctx.section_pick is not None and ctx.section_pick.on_recording and event.button == 1
+
+
 def on_press(ctx, event):
     from ..analysis.dispatch import analysis_type
+
+    if _picking(ctx, event):
+        ctx._rect_dragging = True                   # (the drag is drawn by its own selector: the hover marker keeps off the canvas, as for a zoom drag)
+        return
 
     is_double = event.button == 1 and _is_manual_double_click(ctx, event)
 
@@ -528,6 +537,10 @@ def on_release(ctx, event):
     if was_dragging:
         plotting.update_decimated_lines(ctx)           # (the range the drag ended on: the moves since the last frame asked for did not thin the traces)
         _refresh_hover_bg(ctx)                         # (the plot drawn properly where the drag ended)
+
+    if _picking(ctx, event):                        # (what a plain click or release does in a mode that is armed is not for this one)
+        ctx._rect_dragging = False
+        return
 
     if ctx._rect_dragging:
         ctx._rect_dragging = False

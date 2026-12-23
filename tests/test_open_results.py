@@ -68,7 +68,7 @@ class TestAGroupAnalysisOpensAsItWas(OpenCase):
     def test_the_figures_are_drawn_from_what_was_read_back(self):
         open_results.open_results(self.ctx, self.settings_file())
         (opened, _), = self.shown
-        self.assertLessEqual({"traces", "measures", "diagnostics", "heatmap_big"}, set(figures.build_all_figures(opened)))
+        self.assertLessEqual({"traces_big", "measures_auc", "diagnostics_auc", "heatmap_big"}, set(figures.build_all_figures(opened)))
 
 
 class TestATableOrARecordOpensAsItsFigure(OpenCase):

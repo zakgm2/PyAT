@@ -5,7 +5,7 @@ Z-Score window analysis — same click-triggered dispatch as FFT/AUC (double-cli
 Analysis button). Not a PETH (peri-event time histogram, which averages many occurrences of one event) — this analyzes a single clicked
 point; see analysis/event_peth.py for the real multi-trial version. Generic/double-click tools like this one deliberately analyze whichever
 signal the "Plot:" dropdown currently shows (get_active_signal) rather than always the normalized signal — that's reserved for the
-dataset-specific tools under Custom Statistics (Event PETH, Find Significant Peaks), which always analyze the corrected/normalized signal
+dataset-specific tools under Custom Analysis (Event PETH, Find Significant Peaks), which always analyze the corrected/normalized signal
 regardless of what's on screen.
 
 The analysis is the analysis engine's (the library's zscore_window, see windows.py): it picks the channels, smooths the whole signal and

@@ -5,6 +5,7 @@ import os
 from dataclasses import dataclass, field
 
 import numpy as np
+import pandas as pd
 
 
 @dataclass
@@ -26,6 +27,8 @@ class FakeGroupSettings:
     alpha: float = 0.05
     regression_method: str = "ols"
     pipeline: dict = field(default_factory=dict)
+    compare: str = None
+    time_tests: dict = field(default_factory=dict)
 
     def problems(self):
         return ["Name the group."] if not self.group_name else []
@@ -72,6 +75,18 @@ class _Recording:
     def describe_duration(self, seconds):
         return f"{seconds:.4g} s" if abs(seconds) < 120 else f"{seconds / 60:.4g} min"
 
+    def spliced_time(self, t, splices):
+        for s in splices:                                                  # (the fake knows cut-outs only: that is what moves a time)
+            if s["mode"] == "cut_out" and t >= s["start"]:
+                t = max(s["start"], t - (s["end"] - s["start"]))
+        return float(t)
+
+    def recorded_time(self, t, splices):
+        for s in reversed(list(splices)):
+            if s["mode"] == "cut_out" and t >= s["start"]:
+                t += s["end"] - s["start"]
+        return float(t)
+
     def normalized_signal(self, cache):
         return "normalized", "Fake signal", cache.get("y")
 
@@ -112,6 +127,16 @@ class _Markers:
     def group_by_name(self, cache, store_labels=None):
         return {}
 
+    def pool_events(self, groups, names):
+        found = {}
+        for name in names:
+            for t in groups[name]:
+                found.setdefault(float(t), []).append(name)
+        return {t: found[t] for t in sorted(found)}
+
+    def pooled_event_name(self, names):
+        return "fake:" + "+".join(names)
+
 
 class _Models:
     def curve_fit_model_names(self):
@@ -126,6 +151,8 @@ class _Group:
     peak_directions = ("positive", "negative")
     corrections = ("holm",)
     correction_labels = {"holm": "Fake Holm"}
+    all_stratum = "(fake all)"
+    all_animals = "(fake animals)"
 
     def new_settings(self, **fields):
         if fields.get("pipeline", {}).get("smoothing.window_s") is not None:
@@ -140,6 +167,65 @@ class _Group:
 
     def design_summary(self, scans, markers, pre, post):
         return {"subjects": [], "markers": list(markers)}
+
+    def factor_names(self, entries):
+        return list(dict.fromkeys(n for e in entries for n in e.get("factors") or {}))
+
+    def factor_levels(self, entries):
+        return {n: list(dict.fromkeys(e["factors"][n] for e in entries)) for n in self.factor_names(entries)}
+
+    def is_designed(self, entries):
+        return bool(self.factor_names(entries)) or len({e["subject"] for e in entries}) < len(entries)
+
+    def design_problems(self, entries):
+        return ["Every subject needs a name."] if any(not e["subject"].strip() for e in entries) else []
+
+    def assign_sessions(self, entries, start_times=None):
+        out = []
+        for e in entries:
+            earlier = sum(1 for o in out if o["subject"] == e["subject"] and o.get("factors") == e.get("factors"))
+            out.append(dict(e, session=e.get("session") or earlier + 1))
+        return out
+
+    def recording_labels(self, entries):
+        return [f"{e['subject']} #{i + 1}" for i, e in enumerate(entries)]
+
+    def read_design(self, path):
+        with open(path, encoding="utf-8") as f:
+            lines = [line.split(",") for line in f.read().split()]
+        if not lines:
+            raise ValueError("fake: an empty design")
+        return [{"folder": folder, "subject": subject, "factors": {}, "session": None} for folder, subject in lines]
+
+    def write_design(self, path, entries):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("".join(f"{e['folder']},{e['subject']}\n" for e in entries))
+        return path
+
+    def comparison_plan(self, entries, compare):
+        levels = list(dict.fromkeys((e.get("factors") or {}).get(compare) for e in entries))
+        if None in levels or len(levels) < 2:
+            return {"within": [], "across": [], "missing": []}
+        a, b = levels[:2]
+        counts = {s: [sum(1 for e in entries if e["subject"] == s and e["factors"][compare] == level) for level in (a, b)]
+                  for s in dict.fromkeys(e["subject"] for e in entries)}
+        within = [{"subject": s, "stratum": "(all)", "level_a": a, "level_b": b, "n_a": n[0], "n_b": n[1], "p_smallest": 0.5} for s, n in counts.items() if all(n)]
+        return {"within": within, "across": [{"stratum": "(all)", "level_a": a, "level_b": b, "n_subjects": len(within), "p_smallest": 0.5}], "missing": []}
+
+    def match_design(self, entries, folders):
+        by = {e["folder"]: e for e in entries}
+        return {f: by[f] for f in folders if f in by}, [e for e in entries if e["folder"] not in folders]
+
+    def comparison_points(self, results):
+        import pandas as pd
+
+        columns = ["stratum", "subject", "level", "session", "marker", "measure", "mean", "level_mean"]
+        compare = results.spec.compare
+        if not compare:
+            return pd.DataFrame(columns=columns)
+        table = results.session_means.assign(stratum=self.all_stratum, level=results.session_means[compare])
+        table["level_mean"] = table.groupby(["subject", "level", "marker", "measure"])["mean"].transform("mean")
+        return table[columns]
 
     def report_text(self, results):
         return "fake report"
@@ -233,6 +319,66 @@ class _Stats:
             if len(set(names)) == len(names) and all(abs(round(v, decimals) - v) < 1e-9 for b in edges for v in (b["bin_start"], b["bin_end"])):
                 break
         return names
+
+    def uses_region(self, options):
+        return (options or {}).get("zscore.reference") == "recording_region"
+
+    def region_problem(self, options, splices, x, y):
+        if not self.uses_region(options):
+            return None
+        start, end = options.get("zscore.region_start_s"), options.get("zscore.region_end_s")
+        if start is None or end is None:
+            return "fake: no baseline region has been chosen for this recording"
+        recording = _Recording()
+        first, last = recording.spliced_time(start, splices), recording.spliced_time(end, splices)
+        if int(((x >= first) & (x < last)).sum()) < 100:
+            return "fake: the region holds too few samples"
+        return None
+
+    def event_baseline(self, options, pre, post):
+        options = options or {}
+        if self.uses_region(options):
+            return None
+        start, end = options.get("zscore.baseline_start_s"), options.get("zscore.baseline_end_s", 0.0)
+        first, last = (-pre if start is None else max(start, -pre)), min(end, post)
+        return (float(first), float(last)) if first < last else (float(-pre), float(post))
+
+    def time_test_defaults(self):
+        return {"cluster": False, "bootstrap": False, "cluster_p": 0.05, "permutations": 10_000, "resamples": 5_000, "consecutive_s": None, "seed": 0}
+
+    def time_test_problems(self, settings, alpha=0.05):
+        out = [f"unknown time test setting(s): {name}." for name in settings if name not in self.time_test_defaults()]
+        if settings.get("permutations", 100) < 100:
+            out.append("Time tests: permutations must be a whole number of at least 100.")
+        if not 0 < alpha < 1:
+            out.append("The significance level must be between 0 and 1.")
+        return out
+
+    def event_time_tests(self, time_axis, trial_matrix, pre, settings, alpha=0.05, cache=None):
+        """Stand-in arithmetic: one "cluster", and one period, wherever the mean of the trials is more than 1 from zero after the event."""
+        t, matrix = np.asarray(time_axis, float), np.asarray(trial_matrix, float)
+        tables, rows, n = {}, [], len(matrix)
+        if not (settings.get("cluster") or settings.get("bootstrap")):
+            return {"tables": {}, "summary": {}, "notes": [], "consecutive_s": None}
+        mean = matrix.mean(axis=0) if n else np.zeros(len(t))
+        away = (np.abs(mean) > 1) & (t >= 0)
+        found = [(float(t[away][0]), float(t[away][-1]))] if away.any() else []
+        if settings.get("cluster"):
+            rows.append(["cluster permutation", "trial", n, 2 ** n, 2.0 ** (1 - n), len(found), "; ".join(f"{a:g} to {b:g} s above" for a, b in found)])
+            tables["time_clusters"] = pd.DataFrame([[a, b, 1, 10.0, 2.0 ** (1 - n), True] for a, b in found],
+                                                   columns=["start_s", "end_s", "sign", "mass", "p", "significant"])
+        if settings.get("bootstrap"):
+            rows.append(["bootstrap", "trial", n, 5000, float("nan"), len(found), "; ".join(f"{a:g} to {b:g} s above" for a, b in found)])
+            tables["time_band"] = pd.DataFrame({"time_from_event_s": t, "mean": mean, "lower": mean - 0.2, "upper": mean + 0.2, "excludes_zero": away,
+                                                "sustained": away})
+        columns = ["procedure", "unit_kind", "n", "n_arrangements", "p_smallest", "n_periods", "periods"]
+        return {"tables": {"time_tests": pd.DataFrame(rows, columns=columns), **tables}, "summary": {}, "notes": [],
+                "consecutive_s": 0.5 if settings.get("bootstrap") else None}
+
+    def check_event_baseline(self, start, end, pre, post):
+        start = -pre if start is None else start
+        if not (-pre <= start < end <= post):
+            raise ValueError("the baseline must run from an earlier to a later time inside the window around the event")
 
     def find_fft_peaks(self, freqs, power, n_peaks=3):
         return []

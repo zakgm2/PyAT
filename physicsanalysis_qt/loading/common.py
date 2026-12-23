@@ -98,10 +98,11 @@ def reconnect_recording(ctx):
     run_engine(ctx, "recording.open", {"path": path, "load": load, "fresh": False}, _on_success, label="Reconnecting to the recording", on_failure=_on_failure)
 
 
-def reopen_current(ctx, after=None, on_error=None):
+def reopen_current(ctx, after=None, on_error=None, explicit=None):
     """Reads the loaded recording from disk again, processed with the pipeline options chosen in Options (open_recording adds them) and the motion-correction
     method set there, opened the way it was otherwise (a table's columns, so there is no picker to answer again): Reload for any source, for when the options
-    changed. What was not saved with Save Changes is not kept, as with Reload. `after(opened)` and `on_error(message)` are open_recording's. Returns the
+    changed. What was not saved with Save Changes is not kept, as with Reload. `after(opened)` and `on_error(message)` are open_recording's. `explicit`
+    ({option name: value}) is sent by name on top of the settings', defaults included, so that it wins over a choice saved with the recording. Returns the
     engine request (None if one is already running, or nothing is loaded)."""
     path = (ctx.cache or {}).get("source_path")
     if not path:
@@ -109,6 +110,8 @@ def reopen_current(ctx, after=None, on_error=None):
     load = {k: v for k, v in dict(ctx.recording_load or {}).items() if k != "pipeline"}
     if ctx.cache.get("source") == "TDT":
         load["regression_method"] = ctx.settings.get("regression_method", "ols")
+    if explicit:
+        load["pipeline"] = {**pipeline_settings(ctx), **explicit}
     return open_recording(ctx, path, load=load, label="Applying the pipeline options", after=after, on_error=on_error)
 
 

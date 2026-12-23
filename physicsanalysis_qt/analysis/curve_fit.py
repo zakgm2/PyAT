@@ -9,8 +9,8 @@ export_figure_to_file — this dialog is actually where that Copy/CSV
 pattern originated, but had drifted to its own hand-rolled copy; now
 back on the shared implementation.
 
-The fit itself is the analysis engine's (the library's curve_fit, see windows.py): Recalculate Fit asks it again with the model and the
-window the dialog has, and the dialog draws and exports what comes back.
+The fit itself is the analysis engine's (the library's curve_fit, see windows.py): choosing another model or typing another window asks it
+again (auto_run.py), and the dialog draws and exports what comes back.
 """
 
 import numpy as np
@@ -23,6 +23,7 @@ from ..app import errorlog
 from ..app.toasts import show_error
 from ..ui.workspace import present
 from .analysis_picker import add_done_button, disarm_analysis
+from .auto_run import AutoRun, enter_presses_nothing
 from .dispatch import add_stats_export_buttons, export_figure_to_file, get_window
 from ..backend import api
 from .. import figures
@@ -40,6 +41,7 @@ class CurveFitDialog(QDialog):
         fit_to_screen(self, 720, 680)
         self.last_fit_results = []
         self._closed = False
+        self._asked = None                       # (model, window) of the fit last asked for
         self.finished.connect(lambda *_: setattr(self, "_closed", True))        # an answer for a dialog that is gone is dropped
 
         p1_idx = p1_tuple[0]
@@ -62,10 +64,6 @@ class CurveFitDialog(QDialog):
         self.model_combo.addItems(api.models.curve_fit_model_names())
         ctrl.addWidget(self.model_combo)
 
-        self.recalc_btn = QPushButton("Recalculate Fit")
-        self.recalc_btn.setDefault(True)
-        self.recalc_btn.clicked.connect(self._run_fit)
-        ctrl.addWidget(self.recalc_btn)
 
         ctrl.addWidget(QLabel("Window (s):"))
         pre, post = get_window(ctx)
@@ -103,32 +101,42 @@ class CurveFitDialog(QDialog):
         layout.addLayout(btn_row)
 
         self._run_fit()
+        self.auto = AutoRun(self, ctx, self._fit_if_changed)
+        self.model_combo.currentIndexChanged.connect(lambda _i: self.auto.changed())
+        self.win_entry.editingFinished.connect(self.auto.changed)
+        enter_presses_nothing(self)
 
-    def _run_fit(self):
-        """Asks the engine for the fit of the model chosen to the stretch between the two anchor points; _show_fit draws it when it comes."""
-        model_name = self.model_combo.currentText()
+    def _wanted(self):
+        """(model, window in seconds) the dialog shows now."""
         try:
             win_sec = max(1.0, float(self.win_entry.text()))
         except ValueError:
             win_sec = 30.0
+        return self.model_combo.currentText(), win_sec
+
+    def _fit_if_changed(self):
+        if self._wanted() != self._asked:
+            self._run_fit()
+
+    def _run_fit(self):
+        """Asks the engine for the fit of the model chosen to the stretch between the two anchor points; _show_fit draws it when it comes."""
+        self._asked = model_name, win_sec = self._wanted()
         t1, t2 = float(self.x_data[self.i1]), float(self.x_data[self.i2])
-        self.recalc_btn.setEnabled(False)
         started = request_analysis(
             self.ctx, "curve_fit", {"t1_s": t1, "t2_s": t2, "model": model_name, "signal": self.ctx.plot_signal, "window_s": win_sec},
             lambda result: self._show_fit(result, model_name, t1, t2), label="Fitting the curve", on_error=self._fit_failed)
-        if started is None and not self._closed:
-            self.recalc_btn.setEnabled(True)
+        if started is None:
+            self._asked = None                              # (so that the next change asks again)
 
     def _fit_failed(self, message):
         if self._closed:
             return
-        self.recalc_btn.setEnabled(True)
+        self._asked = None
         show_error(self.ctx, message)
 
     def _show_fit(self, result, model_name, t1, t2):
         if self._closed:
             return
-        self.recalc_btn.setEnabled(True)
         colors = channel_colors(self.ctx)
         fits = result.tables["fit"]
         curve = result.tables["curve"]

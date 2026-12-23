@@ -64,6 +64,9 @@ def default_settings():
         "log_file_paths":      False,         # error log: True puts real file/folder names in it (off: <path-xxxxxx> tokens) — see app/errorlog.py
         "figure_export":       {},            # the Export Figure dialog's last choices (format, dpi, ...) — see export/figure_export.py
         "overview_panels":     None,          # the Recording Overview's last choice of panels, in order (None: all) — see analysis/overview.py
+        "overview_overlay":    False,         # the Recording Overview draws the chosen panels on one plot — see analysis/overview.py
+        "overview_ratio":      True,          # and, overlaid, their ratios on a strip underneath
+        "peth_time_tests":     None,          # Event PETH's time-resolved tests: {"tests": {setting: value}, "alpha": a} last chosen (None: no tests) — analysis/time_tests_dialog.py
     }
 
 
@@ -294,7 +297,14 @@ class AppState:
         self.recording_generation = None
         self.recording_method = 'ols'    # the regression method the engine opened it with (a splice re-fits dF/F with the same one)
         self.recording_load = {}         # the load options it was opened with (table, columns...), to open it again in a new engine
-        self.recording_pipeline = {}     # every pipeline option's value in force for it, {"denoise.cutoff_hz": 5.0, ...} (app/pipeline_dialog.py): what Save Changes keeps with it
+        self.recording_pipeline = {}     # every pipeline option's value in force for it, {"denoise.cutoff_hz": 5.0, ...} (app/pipeline_dialog.py)
+        self.live_pipeline = {}          # options changed since it was opened that are applied when an analysis runs (the z-score baseline: analysis/baseline.py),
+                                         # sent with every request that names the recording (backend/recordings.recording_ref)
+        self.section_pick = None         # the stretch of a graph being dragged, if one is (plot/section_pick.py)
+        self.btn_baseline = None         # the status bar's Baseline button (analysis/baseline.py), and the drag it started
+        self.baseline_pick = None
+        self.btn_region = None           # the status bar's Z-score region button (analysis/baseline.py), and the drag it started
+        self.region_pick = None
         self.recording_serial = 0        # which recording is on screen: one more each time another takes its place (not when the engine is reconnected)
         self._reconnecting = False       # the recording is being opened again after the engine was ended (loading/common.reconnect_recording)
         self._bg_request = None   # the engine request running now, if any (background.run_engine)

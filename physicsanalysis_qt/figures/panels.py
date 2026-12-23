@@ -9,6 +9,7 @@ analysis windows' figures (draw.py) and the group analysis's (group.py) are the 
 import numpy as np
 import pandas as pd
 
+from .draw import INTERVAL_COLOR, flags, period_bars, true_stretches
 from .tables import channels as _channels
 from .tables import find as _find
 from .tables import has as _has
@@ -191,6 +192,34 @@ def _traces(ax, table, tables, fig):
     _legend(ax, len(columns))
 
 
+def _clusters(ax, table, tables, fig):
+    """An Event PETH's cluster table on its own: a bar over each cluster's times, dark where it counts, with its p."""
+    for row, (_index, c) in enumerate(table.iterrows()):
+        counts = bool(flags(table["significant"])[row])
+        ax.barh(row, max(float(c["end_s"]) - float(c["start_s"]), 0.02), left=float(c["start_s"]), color="#000000" if counts else "#bbbbbb", height=0.6)
+        ax.annotate(f"p = {float(c['p']):.4g}", (float(c["end_s"]), row), xytext=(4, 0), textcoords="offset points", va="center", fontsize=8)
+    ax.axvline(0, color="red", ls="--", alpha=0.7)
+    ax.set_yticks(range(len(table)))
+    ax.set_yticklabels([f"Cluster {n + 1}" for n in range(len(table))])
+    ax.invert_yaxis()
+    ax.set_title("Clusters (dark: significant)", fontsize=10)
+    ax.set_xlabel("Time from event (s)")
+
+
+def _interval(ax, table, tables, fig):
+    """An Event PETH's bootstrap interval table on its own: the mean, the interval, and where it stayed off zero."""
+    t = table["time_from_event_s"].to_numpy(float)
+    ax.plot(t, table["mean"].to_numpy(float), color="black", lw=1.4, label="Mean")
+    ax.fill_between(t, table["lower"].to_numpy(float), table["upper"].to_numpy(float), color=INTERVAL_COLOR, alpha=0.18, linewidth=0,
+                    label="Bootstrap interval")
+    ax.axhline(0, color="black", lw=0.6, alpha=0.4)
+    ax.axvline(0, color="red", ls="--", alpha=0.7)
+    ax.set_xlim(t.min(), t.max())
+    period_bars(ax, [(true_stretches(t, table["sustained"]), INTERVAL_COLOR, "Interval off zero")])
+    _label(ax, "Time from event (s)", "Z-Score")
+    ax.legend(fontsize=8, frameon=False)
+
+
 def _plan(tables, parameters):
     """[(weight, painter, table, height)] — what to draw, top to bottom, and how tall each panel is relative to a plain
     trace. Only what the app has no figure of its own for: the analysis windows and the group analysis are drawn by
@@ -204,6 +233,10 @@ def _plan(tables, parameters):
             plan.append((1, _mean_sem, table, 1.0))
         elif _has(table, "time_from_event_s", "z_score") and "Trial" not in table.columns and not has_band:
             plan.append((1, _peth_trace, table, 1.0))                  # one Event PETH view exported on its own
+        elif _has(table, "start_s", "end_s", "mass", "p", "significant") and "against" not in table.columns and not whole_peth:
+            plan.append((1, _clusters, table, 1.0))
+        elif _has(table, "time_from_event_s", "mean", "lower", "upper", "sustained") and not whole_peth:
+            plan.append((1, _interval, table, 1.2))
         elif _has(table, "Trial", "Total AUC", "Positive AUC", "Negative AUC") and "Channel" not in table.columns and not whole_peth:
             plan.append((1, _trial_auc, table, 1.0))
         elif _has(table, "Trial", "Peak Amplitude", "Time-to-Peak (s)") and not whole_peth:

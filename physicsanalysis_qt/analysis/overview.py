@@ -13,10 +13,10 @@ file is the recording and not its picture, and the provenance record beside it r
 
 Which panels are shown, and in what order, is the person's: a list beside the plot — no buttons, the list is the control — has a tick for each panel
 (a panel that is not ticked is greyed) and is put in order by dragging a panel to where it goes (Alt+Up / Alt+Down move the one that is selected, and a
-right-click offers the same and Show all). Only the drawing changes — the Z-score is taken over the whole recording whichever are shown — and the choice is what Export CSV, Export Plot and
+right-click offers the same and Show all). Overlay on one plot, under the list, draws the ticked ones on one set of axes. Only the drawing changes — the Z-score is taken over the whole recording whichever are shown — and the choice is what Export CSV, Export Plot and
 their provenance records carry (the library's `panels` parameter), and is remembered for the next time.
 
-Reached from Custom Statistics, for any kind of recording.
+Reached from Custom Analysis, for any kind of recording.
 """
 
 import datetime
@@ -26,8 +26,8 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont, QKeySequence, QPalette, QShortcut
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QAbstractItemView, QAbstractScrollArea, QApplication, QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
+    QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .. import figures
@@ -39,6 +39,7 @@ from ..edit.figure_attributes import EditableFigure
 from .. import context as _context            # not `from .. import save_settings`: tests replace it on the module
 from ..context import export_file, get_normalized_signal
 from ..ui.workspace import present
+from .auto_run import AutoRun, enter_presses_nothing
 from .dispatch import export_figure_to_file
 from .windows import request_analysis
 
@@ -75,7 +76,7 @@ def summary_text(ctx, params, summary, notes):
 
 
 class _OverviewDialog(QDialog):
-    """Stays open: pick the signal or the method and press Update to z-score again in place."""
+    """Stays open: picking another signal or method z-scores again in place."""
 
     def __init__(self, parent, ctx, result, params):
         super().__init__(parent)
@@ -109,10 +110,6 @@ class _OverviewDialog(QDialog):
                                      "further than 5 robust SDs from the median are pulled in to that limit (the rule the other analyses use "
                                      "for a baseline), so a few large transients do not shrink every other z-score.")
         controls.addWidget(self.method_combo)
-        self.btn_update = QPushButton("Update")
-        self.btn_update.setDefault(True)
-        self.btn_update.clicked.connect(self._update)
-        controls.addWidget(self.btn_update)
         controls.addStretch(1)
         layout.addLayout(controls)
 
@@ -169,12 +166,29 @@ class _OverviewDialog(QDialog):
             shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
             shortcut.activated.connect(lambda step=step: self._move(step))
         side.addWidget(self.panel_list)
+        self.chk_overlay = QCheckBox("Overlay on one plot")
+        self.chk_overlay.setToolTip("Draws the ticked traces on one plot. Traces measured the same way share a y axis;\n"
+                                    "the Z-score and the ΔF/F each have an axis of their own on the right.")
+        self.chk_overlay.setChecked(ctx.settings.get("overview_overlay") is True)       # (a settings file can hold anything)
+        self.chk_overlay.toggled.connect(self._overlay_changed)
+        side.addWidget(self.chk_overlay)
+        self.chk_ratio = QCheckBox("Show ratios")
+        self.chk_ratio.setToolTip("Under the overlaid traces: Signal / Control and Signal / Control Fit, for those that are both ticked.\n"
+                                  "Left empty where the light is off.")
+        self.chk_ratio.setChecked(ctx.settings.get("overview_ratio") is not False)
+        self.chk_ratio.toggled.connect(self._ratio_changed)
+        side.addWidget(self.chk_ratio)
         side.addStretch(1)
         outer.addWidget(right)
 
         self._show(result, params)
         self.panel_list.itemChanged.connect(self._panels_changed)
         self.panel_list.model().rowsMoved.connect(self._panels_changed)
+        self.auto = AutoRun(self, ctx, self._update)             # another signal or method: z-scored again by itself
+        for combo in (self.signal_combo, self.method_combo):
+            if combo is not None:
+                combo.currentIndexChanged.connect(lambda _i: self.auto.changed())
+        enter_presses_nothing(self)
 
     # --- what is on screen
 
@@ -185,6 +199,8 @@ class _OverviewDialog(QDialog):
         panels = self._panels_param()
         if panels is not None:
             parameters["panels"] = panels
+        if self._ratios_shown():                                  # (then Export CSV has the ratio columns too)
+            parameters["ratios"] = True
         return {"kind": KIND, "parameters": parameters}
 
     def _show(self, result, params):
@@ -193,8 +209,17 @@ class _OverviewDialog(QDialog):
         names = [name for name, _ in figures.overview_panels(self.full_table)]
         if names != self.available:                              # the first answer (or a recording with other panels): the list is made
             self._fill_panel_list(names)
+        self.chk_ratio.setVisible(bool(figures.overview_ratios(self.full_table)))           # (a TDT recording has something to divide)
         self._redraw()
-        self.lbl_summary.setText(summary_text(self.ctx, params, result.summary, result.notes))
+
+    def _ratios_shown(self):
+        """[(name, values, bottom, median)] for the ratios drawn now: overlaid, asked for, and both of its traces ticked."""
+        if not (self.chk_overlay.isChecked() and self.chk_ratio.isChecked()):
+            return []
+        ticked = set(self._selected())
+        medians = self.summary.get("ratio_medians") or {}
+        return [(name, values, bottom, medians.get(name)) for name, values, top, bottom in figures.overview_ratios(self.full_table)
+                if top in ticked and bottom in ticked]
 
     # --- which panels, in what order
 
@@ -238,11 +263,24 @@ class _OverviewDialog(QDialog):
         """A tick or a move: drawn again from the table the window holds (nothing to ask the engine), and remembered for next time."""
         self._style_panel_rows()
         self.ctx.settings["overview_panels"] = self._selected() or None
+        self._remember()
+        self._redraw()
+
+    def _overlay_changed(self, on):
+        self.ctx.settings["overview_overlay"] = bool(on)
+        self._remember()
+        self._redraw()
+
+    def _ratio_changed(self, on):
+        self.ctx.settings["overview_ratio"] = bool(on)
+        self._remember()
+        self._redraw()
+
+    def _remember(self):
         try:
             _context.save_settings(self.ctx.settings)
         except OSError:
-            errorlog.error("Could not save the Recording Overview panels", exc_info=True)
-        self._redraw()
+            errorlog.error("Could not save the Recording Overview choices", exc_info=True)
 
     def _move(self, step):
         row = self.panel_list.currentRow()
@@ -292,8 +330,13 @@ class _OverviewDialog(QDialog):
         shown = [(name, values) for name, values in figures.overview_panels(table) if name in set(self._selected())]
         order = {name: i for i, name in enumerate(self._selected())}
         shown.sort(key=lambda panel: order[panel[0]])
-        figures.draw_recording_overview(self.fig, time=float_array(table["time_s"]), panels=shown, title=figures.overview_title(self.params))
+        ratios = self._ratios_shown()
+        figures.draw_recording_overview(self.fig, time=float_array(table["time_s"]), panels=shown, title=figures.overview_title(self.params),
+                                        overlay=self.chk_overlay.isChecked(), ratios=ratios)
         self.editable_figure.drawn()
+        self.chk_ratio.setEnabled(self.chk_overlay.isChecked())
+        notes = [n for n in self.notes if ratios or not str(n).startswith("Ratios ")]         # (nothing to explain when none is on screen)
+        self.lbl_summary.setText(summary_text(self.ctx, self.params, self.summary, notes))
 
     def _export_plot(self):
         if not self._selected():
@@ -304,19 +347,17 @@ class _OverviewDialog(QDialog):
     def _update(self):
         params = {"signal": self.signal_combo.currentData() if self.signal_combo is not None else self.params["signal"],
                   "method": self.method_combo.currentData(), "max_points": DRAW_ROWS}
+        if params == self.params:                                 # (picked something else and back again)
+            return
         errorlog.action("analysis", tool="Recording Overview", **params)
-        self.btn_update.setEnabled(False)
 
         def on_result(result):
-            self.btn_update.setEnabled(True)
             self._show(result, params)
 
         def on_error(message):
-            self.btn_update.setEnabled(True)
             show_error(self.ctx, NEEDS_NEWER_LIBRARY if "Unknown analysis" in message else f"Recording Overview failed: {message}")
 
-        if request_analysis(self.ctx, KIND, params, on_result, label="Recording overview", on_error=on_error) is None:
-            self.btn_update.setEnabled(True)
+        request_analysis(self.ctx, KIND, {**params, "ratios": True}, on_result, label="Recording overview", on_error=on_error)
 
     # --- the buttons
 
@@ -360,4 +401,4 @@ def launch_recording_overview(ctx):
         show_window_toast(ctx, "Recording overview computed")
         present(ctx, dlg, "Recording Overview")
 
-    request_analysis(ctx, KIND, params, on_result, label="Recording overview", on_error=on_error)
+    request_analysis(ctx, KIND, {**params, "ratios": True}, on_result, label="Recording overview", on_error=on_error)      # (drawn only when asked: no second run)

@@ -8,15 +8,19 @@ Run from the repository root (PyATCLI installed, editable or not):
 
     python -m unittest discover -s tests -v
 
-Nothing here opens a window: no QApplication is created, and nothing writes the real
-~/.physicsanalysis/settings.json (a test that touches Options must patch save_settings).
+Nothing here opens a window: no QApplication is created, and the real ~/.physicsanalysis/settings.json is
+neither read nor written (below: the tests have a settings file of their own, which starts each test empty).
 """
 
+import atexit
 import faulthandler
 import gc
 import os
+import shutil
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 # The app reads and analyses through the analysis engine, a second process (backend/). The tests run it on a thread of the test process
 # instead, over the same pipes and the same JSON: fast, and a patched tank reader or loader reaches it. The few tests of the process itself
@@ -56,6 +60,7 @@ def _run_then_collect(self, result=None):
     try:
         return _run_one_test(self, result)
     finally:
+        _TEST_SETTINGS.unlink(missing_ok=True)                  # (what one test saved is not what the next one starts from)
         if "PyQt6.QtWidgets" in sys.modules:                    # (no windows, no garbage that can hurt)
             gc.collect()
         _keep_the_native_crash_report()
@@ -63,3 +68,11 @@ def _run_then_collect(self, result=None):
 
 _keep_the_native_crash_report()
 unittest.TestCase.run = _run_then_collect
+
+# The settings file of whoever runs the tests is theirs. A test that read it would see the choices they made in the app (a z-score baseline kept from
+# yesterday changes what "a recording opened with the defaults" is), and one that forgot to patch save_settings would overwrite them.
+from physicsanalysis_qt import context as _context          # noqa: E402 - after the environment above, which it reads
+
+_TEST_SETTINGS = Path(tempfile.mkdtemp(prefix="pyat-test-settings-")) / "settings.json"
+_context._SETTINGS_PATH = _TEST_SETTINGS
+atexit.register(shutil.rmtree, _TEST_SETTINGS.parent, ignore_errors=True)

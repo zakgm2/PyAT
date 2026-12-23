@@ -28,7 +28,7 @@ def export_figure_to_file(ctx, fig_obj, default_prefix, tracking_info="", proven
 
 
 def add_stats_export_buttons(ctx, parent, btn_row_layout, *, get_clipboard_text,
-                              csv_default_name, csv_header, get_csv_rows, provenance=None):
+                              csv_default_name, csv_header, get_csv_rows, provenance=None, why_nothing=None):
     """Wires a "Copy" + "Export CSV" QPushButton pair into btn_row_layout,
     matching curve_fit.py's original _copy_params/_export_csv pattern —
     shared here so every stats-bearing analysis dialog (AUC, FFT, PETH,
@@ -53,6 +53,7 @@ def add_stats_export_buttons(ctx, parent, btn_row_layout, *, get_clipboard_text,
     provenance : {"kind", "parameters"} describing the analysis, or a () -> that
         (resolved at click time, for a dialog whose settings can change); written
         beside the CSV as its provenance record — see context.export_file.
+    why_nothing : () -> str or None, asked when there are no rows: what to say instead of "run the analysis first".
 
     Returns (btn_copy, btn_csv) in case a caller wants to reposition/
     restyle them beyond just having been appended to btn_row_layout.
@@ -74,7 +75,7 @@ def add_stats_export_buttons(ctx, parent, btn_row_layout, *, get_clipboard_text,
     def _export_csv():
         rows = get_csv_rows()
         if not rows:
-            show_error(ctx, "Nothing to export yet — run the analysis first.")
+            show_error(ctx, (why_nothing() if why_nothing else None) or "Nothing to export yet — run the analysis first.")
             return
         name = csv_default_name() if callable(csv_default_name) else csv_default_name
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")

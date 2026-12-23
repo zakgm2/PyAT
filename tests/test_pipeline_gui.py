@@ -173,6 +173,12 @@ class TestSummarizeWithTheMotionCorrectionMethod(unittest.TestCase):
         self.assertEqual(pipeline_dialog.summarize({"a.x": 1}, "ransac"), "1 option changed: a.x; RANSAC regression")
 
 
+def settings_options():
+    """{option: default} of the options that are settings: all but those chosen on each recording (the region of a region baseline)."""
+    chosen_on_each = {o["name"] for step in library_pipeline.describe()["steps"] for o in step["options"] if o.get("per_recording")}
+    return {name: value for name, value in library_pipeline.defaults().items() if name not in chosen_on_each}
+
+
 class TestThePipelineWindow(unittest.TestCase):
     """The window of every choice, made from the library's description (the real backend)."""
 
@@ -186,7 +192,7 @@ class TestThePipelineWindow(unittest.TestCase):
 
     def test_it_shows_every_option_of_every_step_that_has_one(self):
         dlg = self.make()
-        self.assertEqual(set(dlg.editors), set(library_pipeline.defaults()))
+        self.assertEqual(set(dlg.editors), set(settings_options()))
         expected = [s["title"] if not s["sources"] else f"{s['title']} ({' and '.join(s['sources'])} recordings only)"
                     for s in library_pipeline.describe()["steps"] if s["options"]]
         self.assertEqual([g.title() for g in dlg.findChildren(QGroupBox)], expected)
@@ -213,7 +219,7 @@ class TestThePipelineWindow(unittest.TestCase):
     def test_reset_puts_every_box_back_to_its_default(self):
         dlg = self.make(**{"denoise.cutoff_hz": 7.0})
         dlg.btn_reset.click()
-        self.assertEqual(dlg.values(), library_pipeline.defaults())
+        self.assertEqual(dlg.values(), settings_options())
         self.assertEqual(dlg.editors["denoise.cutoff_hz"].spin.value(), 5.0)
 
     def test_the_motion_correction_method_is_chosen_here_with_the_steps_own_options(self):

@@ -3,7 +3,7 @@ analysis/auc.py
 ---------------
 Area-Under-Curve window analysis — same click-triggered dispatch as FFT/Z-Score (double-click near an event after picking "AUC" from the
 toolbar's Analysis button). Generic/double-click tools like this one deliberately analyze whichever signal the "Plot:" dropdown currently
-shows (get_active_signal) rather than always the normalized signal — that's reserved for the dataset-specific tools under Custom Statistics
+shows (get_active_signal) rather than always the normalized signal — that's reserved for the dataset-specific tools under Custom Analysis
 (Event PETH, Find Significant Peaks), which always analyze the corrected/normalized signal regardless of what's on screen.
 
 The analysis is the analysis engine's (the library's auc_window, see windows.py). This module prints what comes back and draws it; the

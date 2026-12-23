@@ -277,7 +277,12 @@ class OptionsDialog(QDialog):
                 save_settings(ctx.settings)
                 show_error(ctx, f"The recording could not be processed with these pipeline options, so they were not kept:\n{message}")
 
-            reopen_current(ctx, after=lambda opened: show_window_toast(ctx, "Pipeline options applied"), on_error=_refused)     # (with the motion correction set above, too)
+            def _applied(opened):
+                from ..analysis.baseline import ask_for_region_if_missing       # (the analyses import the window, which imports Options)
+                show_window_toast(ctx, "Pipeline options applied")
+                ask_for_region_if_missing(ctx)
+
+            reopen_current(ctx, after=_applied, on_error=_refused)     # (with the motion correction set above, too)
         elif regression_changed and self.ctx.cache is not None and self.ctx.cache.get('source') == 'TDT':
             from ..ui.toolbar import _reload_current
             _reload_current(self.ctx)

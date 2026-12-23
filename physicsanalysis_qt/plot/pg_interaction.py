@@ -191,6 +191,8 @@ def on_pg_mouse_clicked(ctx, ev):
     plot_item = ctx.pg_plot_item
     if plot_item is None or ctx.cache is None:
         return
+    if ctx.section_pick is not None and ctx.section_pick.on_recording and ev.button() == Qt.MouseButton.LeftButton:
+        return                                          # (a stretch being dragged has the left button to itself: plot/section_pick.py)
     # A click on the title or an axis label is for editing it, never a click on the data: a double-click renames
     # it, and the single click that starts every double-click (and any other button) does nothing — it must not
     # place a marker, run an analysis or anchor a curve fit at whatever time the label happens to sit above.

@@ -26,6 +26,7 @@ SUPPORTED_PROTOCOLS = (1,)
 OPERATIONS_USED = (
     "compute.event_peth",
     "compute.peaks",
+    "compute.trace",
     "fieldstudy.fields",
     "fieldstudy.run",
     "fieldstudy.validate",
@@ -43,6 +44,7 @@ OPERATIONS_USED = (
     "results.open",
     "run",
     "saved.clear",
+    "saved.pipeline",
     "saved.write",
 )
 
@@ -95,6 +97,7 @@ RESULTS_READ = {
     "results.open": ["directory", "files", "kind", "notes", "parameters", "software", "tables"],
     "saved.write": ["files"],
     "compute.event_peth": ["result"],
+    "compute.trace": ["result", "splices", "pipeline"],
     "run": ["tables", "summary", "notes"],
     "group.run": ["table_data", "spec", "note_records", "software", "files"],
     "group.scan": ["scans"],

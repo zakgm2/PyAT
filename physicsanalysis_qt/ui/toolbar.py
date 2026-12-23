@@ -110,11 +110,11 @@ def build_toolbar(ctx):
 
     layout.addWidget(QLabel("|"))
 
-    btn_custom_stats = QPushButton("Custom Statistics")
+    btn_custom_stats = QPushButton("Custom Analysis")
     btn_custom_stats.clicked.connect(lambda: launch_custom_statistics(ctx))
     layout.addWidget(btn_custom_stats)
 
-    # Analysis: a button like Custom Statistics — opens a picker (FFT,
+    # Analysis: a button like Custom Analysis — opens a picker (FFT,
     # Z-Score, AUC, Curve Fit, plus the analysis window setting), then
     # asks you to double-click the graph. See analysis/analysis_picker.py.
     init_window_settings(ctx)

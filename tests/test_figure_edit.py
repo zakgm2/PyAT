@@ -578,6 +578,7 @@ class TestEditsSurviveRedraws(OpenWindows):
         self.edit(page, colors=[(names[0], "#00ff00", page.editable.parts.series[0].default_color)], entries=[(names[1], "second", True)], grid=True)
         dlg.chk_sem.setChecked(False)
         with self.quiet():
+            dlg.params = None                              # (as after another tick: compared again)
             dlg._compare()
         ax = dlg.fig.axes[0]
         self.assertEqual([line.get_color() for line in ax.lines][0], "#00ff00")

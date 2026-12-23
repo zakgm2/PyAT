@@ -4,7 +4,7 @@ analysis/fft.py
 FFT viewer window — one axis per channel (Oxysoft's O2Hb/HHb/optional tHb, or the single TDT/Generic signal). Same click-triggered dispatch
 as AUC/Z-Score (double-click near a point after picking "FFT" from the toolbar's Analysis button). Generic/double-click tools like this one
 deliberately analyze whichever signal the "Plot:" dropdown currently shows (get_active_signal) rather than always the normalized signal —
-that's reserved for the dataset-specific tools under Custom Statistics (Event PETH, Find Significant Peaks), which always analyze the
+that's reserved for the dataset-specific tools under Custom Analysis (Event PETH, Find Significant Peaks), which always analyze the
 corrected/normalized signal regardless of what's on screen.
 
 The analysis is the analysis engine's (the library's fft_window, see windows.py). This module prints what comes back and draws it; the

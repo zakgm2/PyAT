@@ -237,6 +237,8 @@ class AnalysisPage(QWidget):
         self.floating = False
         self._follower = None
         self.basis = workspace.basis() if recording else None          # what it was computed from (None: a result read back from files)
+        # the z-score baseline it was computed with, for the windows that z-score (their dialog says follows_event_baseline); None for the rest
+        self.baseline = workspace.event_baseline() if recording and getattr(dialog, "follows_event_baseline", False) else None
         self.preferred_size = dialog.size()                            # what its module sized it to: the size it has as a window
         dialog.setParent(self, Qt.WindowType.Widget)                   # the dialog stops being a window: it is this page's contents
         layout = QVBoxLayout(self)
@@ -419,6 +421,18 @@ class Workspace(QTabWidget):
         ctx = self.ctx
         return (ctx.recording_serial, json.dumps(ctx._active_splices, sort_keys=True, default=str))
 
+    def event_baseline(self):
+        """What a z-score of the recording is made against now: its z-score options (analysis/baseline.py changes them)."""
+        options = self.ctx.recording_pipeline
+        unused = () if options.get("zscore.reference") == "recording_region" else ("zscore.region_start_s", "zscore.region_end_s")
+        return tuple(sorted((name, value) for name, value in options.items() if name.startswith("zscore.") and name not in unused))
+
+    def up_to_date(self, dialog):
+        """`dialog`'s window computes again with the baseline as it is now, so it is not closed for having been made with the old one."""
+        for page in self.pages:
+            if page.dialog is dialog and page.baseline is not None:
+                page.baseline = self.event_baseline()
+
     def add_page(self, dialog, title, recording=True, floating=False):
         """Makes `dialog` (a QDialog an analysis module built) a tab named `title` and brings it to the front — or, with `floating`, a window of its
         own. The page goes when the dialog is accepted or rejected (its Done / Close button, its tab's X, its window's X once popped out)."""
@@ -500,13 +514,16 @@ class Workspace(QTabWidget):
             self.setCurrentIndex(RECORDING_TAB)
 
     def check_basis(self):
-        """Closes the windows computed from a recording that is no longer the one on screen (or its splices no longer the same)."""
-        now = self.basis()
-        stale = [p for p in self.pages if p.basis is not None and p.basis != now]
-        for page in stale:
+        """Closes the windows computed from a recording that is no longer the one on screen (or its splices no longer the same), and the z-scored ones
+        made against a baseline that is no longer the one chosen."""
+        now, baseline = self.basis(), self.event_baseline()
+        gone = [p for p in self.pages if p.basis is not None and p.basis != now]
+        old = [p for p in self.pages if p not in gone and p.baseline is not None and p.baseline != baseline]
+        for page in gone + old:
             page.dialog.reject()
-        if stale:
-            show_window_toast(self.ctx, f"Closed {len(stale)} analysis window{'s' if len(stale) != 1 else ''}: the recording changed")
+        for pages, why in ((gone, "the recording changed"), (old, "made with the previous baseline")):
+            if pages:
+                show_window_toast(self.ctx, f"Closed {len(pages)} analysis window{'s' if len(pages) != 1 else ''}: {why}")
 
     # --- tabs
 

@@ -222,6 +222,9 @@ def _legend_parts(ax, panel, prefix):
     if original is None:
         return None
     handles, labels = ax.get_legend_handles_labels()
+    named = getattr(ax, "pyat_legend_handles", None)                 # a legend that also names the lines of the axes drawn over this one
+    if named is not None:
+        handles, labels, prefix = named, [h.get_label() for h in named], ""
     entries, taken = [], set()
     for handle, label in zip(handles, labels):
         key = _unique(prefix + label, taken)
@@ -267,7 +270,7 @@ def describe(fig):
         legend = _legend_parts(ax, panel, prefix)
         if legend is not None:
             parts.legends.append(legend)
-        if found:
+        if found and not getattr(ax, "pyat_twin", False):
             parts.grids.append(_gridded(ax))
     parts.point_default = max((size for s in parts.series for marker, size in s.markers if marker not in (None, "None", "none", "", " ")), default=0.0)
     return parts
@@ -324,8 +327,9 @@ def _legend_edits(parts, edits):
             continue
         shown = [(e.handle, name) for e, name, visible in called if visible]
         if shown:
+            outside = {} if edits.legend_loc else getattr(lp.ax, "pyat_legend_outside", {})       # (kept above the plot unless a place was chosen)
             lp.ax.legend([h for h, _ in shown], [n for _, n in shown], loc=edits.legend_loc or lp.loc, fontsize=edits.sizes.get(LEGEND, lp.size),
-                         frameon=lp.frameon)
+                         frameon=lp.frameon, **outside)
         else:
             lp.ax.legend_ = None
 

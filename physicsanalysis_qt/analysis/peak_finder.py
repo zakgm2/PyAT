@@ -35,6 +35,7 @@ from ..app.background import run_engine
 from ..edit.marker_labels import marker_display_label
 from ..app.toasts import show_error, show_window_toast
 from ..ui.workspace import present
+from .baseline import with_region
 from .dispatch import add_stats_export_buttons, get_window
 from .event_peth import _group_markers_by_name
 from ..app.window_fit import fit_to_screen
@@ -268,6 +269,7 @@ class _PeakFinderDialog(QDialog):
 
 class _AlignmentResultsDialog(QDialog):
     """Per-event found/not-found + latency table for the two event-scoped modes."""
+    follows_event_baseline = True                 # its peaks are of z-scored trials: out of date once the baseline changes (ui/workspace.py)
 
     def __init__(self, parent, ctx, event_name, results, provenance=None, null=None):
         super().__init__(parent)
@@ -335,6 +337,7 @@ class _ScanAllTypesResultsDialog(QDialog):
     The rows (counts, hit rate, average z, the chance level, their order) are the
     analysis code's: `summary` is what the engine's compute.peaks answers with
     (PyATCLI.peak_scan_summary); this window only shows them."""
+    follows_event_baseline = True
 
     def __init__(self, parent, ctx, by_event, provenance=None, nulls=None, summary=None):
         super().__init__(parent)
@@ -437,6 +440,17 @@ def launch_peak_finder(ctx):
     errorlog.action("analysis", tool="Peak Finder", scope=scope, z_threshold=z_threshold, include_troughs=include_troughs,
                     start_buffer_s=start_buffer if scope == SCOPE_WHOLE else None, n_shuffles=None if scope == SCOPE_WHOLE else n_shuffles)
 
+    if scope == SCOPE_WHOLE:
+        _search_peaks(ctx, dlg)
+    else:
+        with_region(ctx, lambda: _search_peaks(ctx, dlg))      # (peaks near events are z-scored: against a region, chosen first if there is none)
+
+
+def _search_peaks(ctx, dlg):
+    """Runs the search the Peak Finder window `dlg` asked for, and shows what it finds."""
+    scope = dlg.scope
+    z_threshold, include_troughs = dlg.z_threshold, dlg.include_troughs
+    start_buffer, n_shuffles = dlg.start_buffer, dlg.n_shuffles
     groups = dlg.groups
 
     try:
